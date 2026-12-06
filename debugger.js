@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { access, readdir, readFile, realpath } from 'node:fs/promises'
+import { access, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join, relative, sep, win32 } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -308,6 +308,43 @@ export async function readSourceFile(project, moduleName, relativePath) {
       className: meta.className,
       fqcn: meta.fqcn,
       lines: content.split(/\r?\n/),
+    }
+  }
+  throw new Error('工程源码目录中未找到该文件：' + normalizedRel)
+}
+
+export async function writeSourceFile(project, moduleName, relativePath, content) {
+  if (typeof relativePath !== 'string' || !relativePath.trim() || !relativePath.endsWith('.java')) {
+    throw new Error('仅支持保存工程内的 .java 源码文件')
+  }
+  if (typeof content !== 'string') throw new Error('保存内容无效')
+  const normalizedRel = relativePath.trim().replace(/\\/g, '/')
+  if (normalizedRel.startsWith('/') || normalizedRel.includes('..') || /^[A-Za-z]:/.test(normalizedRel)) {
+    throw new Error('源码路径不合法')
+  }
+  if (Buffer.byteLength(content, 'utf8') > MAX_SOURCE_BYTES) {
+    throw new Error('源码文件过大，无法保存')
+  }
+
+  const roots = await collectSourceRoots(project)
+  const candidates = moduleName ? roots.filter(r => r.moduleName === moduleName) : roots
+  for (const rootInfo of candidates) {
+    const candidate = join(rootInfo.sourceRoot, normalizedRel)
+    const rel = relative(rootInfo.sourceRoot, candidate)
+    if (!rel || rel.startsWith('..' + sep) || rel === '..' || isAbsolute(rel)) continue
+    if (!(await pathExists(candidate))) continue
+    const realTarget = await realpath(candidate)
+    const realRel = relative(rootInfo.sourceRoot, realTarget)
+    if (!realRel || realRel.startsWith('..' + sep) || realRel === '..' || isAbsolute(realRel)) {
+      throw new Error('源码路径超出工程范围')
+    }
+    await writeFile(realTarget, content, 'utf8')
+    const meta = extractPrimaryFqcn(content, normalizedRel)
+    return {
+      moduleName: rootInfo.moduleName,
+      relativePath: normalizedRel,
+      fqcn: meta.fqcn,
+      bytes: Buffer.byteLength(content, 'utf8'),
     }
   }
   throw new Error('工程源码目录中未找到该文件：' + normalizedRel)

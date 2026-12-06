@@ -154,8 +154,10 @@ export function parsePomMetadata(pomText) {
   let hasTomcat7Plugin = false
   let tomcatPluginPort = ''
   let tomcatPluginPath = ''
+  let warFinalName = ''
   const buildMatch = clean.match(/<build>([\s\S]*?)<\/build>/)
   if (buildMatch) {
+    warFinalName = xmlTagValue(buildMatch[1], 'finalName') || ''
     const pluginPattern = /<plugin>([\s\S]*?)<\/plugin>/g
     let plMatch
     while ((plMatch = pluginPattern.exec(buildMatch[1])) !== null) {
@@ -189,6 +191,7 @@ export function parsePomMetadata(pomText) {
     hasTomcat7Plugin,
     tomcatPluginPort,
     tomcatPluginPath,
+    warFinalName,
   }
 }
 
@@ -785,19 +788,49 @@ async function inspectF10Project(directory, { workspaceRoot = '', envContext = n
   }
 }
 
+export async function inspectTomcatHttpPort(containerHome) {
+  if (!containerHome) return null
+  const serverXml = await textFile(join(containerHome, 'conf', 'server.xml'))
+  if (!serverXml) return null
+  const clean = stripXmlComments(serverXml)
+  const connectorPattern = /<Connector\b[^>]*>/gi
+  let match
+  while ((match = connectorPattern.exec(clean)) !== null) {
+    const tag = match[0]
+    const protocol = /protocol\s*=\s*"([^"]*)"/i.exec(tag)?.[1] || ''
+    if (/ajp/i.test(protocol)) continue
+    const portMatch = /\bport\s*=\s*"(\d+)"/i.exec(tag)
+    if (!portMatch) continue
+    const port = Number(portMatch[1])
+    if (port > 0 && port <= 65535) return port
+  }
+  return null
+}
+
 async function inspectF9Project(directory, { workspaceRoot = '', pomText = null, pom = null, envContext = null } = {}) {
   const rawPom = pomText ?? await textFile(join(directory, 'pom.xml'))
   if (!rawPom) return null
   const parsedPom = pom ?? parsePomMetadata(rawPom)
-  if (!parsedPom || parsedPom.packaging !== 'war' || !parsedPom.hasTomcat7Plugin) return null
+  if (!parsedPom || parsedPom.packaging !== 'war') return null
+  const runMode = parsedPom.hasTomcat7Plugin ? 'embedded' : 'deploy'
 
   const webXmlPath = join(directory, 'src', 'main', 'webapp', 'WEB-INF', 'web.xml')
-  const [webXmlRaw, jdbcText, hasAppProps, hasAppMicroProps, hasRebelXml] = await Promise.all([
+  const [webXmlRaw, jdbcText, hasAppProps, hasAppMicroProps, hasRebelXml, exportableConfigs] = await Promise.all([
     textFile(webXmlPath),
     textFile(join(directory, 'src', 'main', 'resources', 'jdbc.properties')),
     pathExists(join(directory, 'src', 'main', 'resources', 'application.properties')),
     pathExists(join(directory, 'src', 'main', 'resources', 'application-micro.properties')),
     pathExists(join(directory, 'src', 'main', 'resources', 'rebel.xml')),
+    // 更新打包可选导出的工程配置文件（存在才在弹窗中显示勾选项）
+    (async () => {
+      const wanted = ['ztb.properties', 'EpointSSOClient.properties']
+      const found = []
+      for (const id of wanted) {
+        if (await pathExists(join(directory, 'src', 'main', 'resources', id))
+          || await pathExists(join(directory, 'src', 'main', 'resources', 'config', id))) found.push(id)
+      }
+      return found
+    })(),
   ])
 
   const cleanPom = stripXmlComments(rawPom)
@@ -810,16 +843,34 @@ async function inspectF9Project(directory, { workspaceRoot = '', pomText = null,
   const displayName = buildDisplayName(directory, name, workspaceRoot)
   const placeholderCtx = { artifactId: name, properties: parsedPom.properties }
 
-  const rawPluginPort = resolvePomPlaceholders(parsedPom.tomcatPluginPort, placeholderCtx)
-  const rawPropPort = resolvePomPlaceholders(parsedPom.properties['maven.tomcat.port'], placeholderCtx)
   let rawPort = '8080'
   let tomcatPortSource = 'default'
-  if (rawPluginPort) {
-    rawPort = rawPluginPort
-    tomcatPortSource = 'plugin'
-  } else if (rawPropPort) {
-    rawPort = rawPropPort
-    tomcatPortSource = 'property'
+  if (runMode === 'deploy') {
+    // 部署式工程（1.0.40+ 标准版约定）在 properties 中声明 maven.tomcat.port，作为启动端口的第一优先级
+    const rawPropPort = resolvePomPlaceholders(parsedPom.properties['maven.tomcat.port'], placeholderCtx)
+    if (rawPropPort) {
+      rawPort = rawPropPort
+      tomcatPortSource = 'property'
+    } else {
+      const containerHome = envContext?.effective?.f9?.external?.containerHome || ''
+      if (containerHome) {
+        const containerPort = await inspectTomcatHttpPort(containerHome).catch(() => null)
+        if (containerPort) {
+          rawPort = String(containerPort)
+          tomcatPortSource = 'container'
+        }
+      }
+    }
+  } else {
+    const rawPluginPort = resolvePomPlaceholders(parsedPom.tomcatPluginPort, placeholderCtx)
+    const rawPropPort = resolvePomPlaceholders(parsedPom.properties['maven.tomcat.port'], placeholderCtx)
+    if (rawPluginPort) {
+      rawPort = rawPluginPort
+      tomcatPortSource = 'plugin'
+    } else if (rawPropPort) {
+      rawPort = rawPropPort
+      tomcatPortSource = 'property'
+    }
   }
   const port = /^\d+$/.test(rawPort) && Number(rawPort) > 0 && Number(rawPort) <= 65535 ? Number(rawPort) : null
 
@@ -827,7 +878,18 @@ async function inspectF9Project(directory, { workspaceRoot = '', pomText = null,
   const rawPropPath = resolvePomPlaceholders(parsedPom.properties['maven.tomcat.path'], placeholderCtx)
   let rawPath = '/' + name
   let tomcatPathSource = 'default'
-  if (rawPluginPath) {
+  if (runMode === 'deploy') {
+    // 部署式工程优先使用 properties 中的 maven.tomcat.path（如 /${project.artifactId}）
+    const rawDeployPath = resolvePomPlaceholders(parsedPom.properties['maven.tomcat.path'], placeholderCtx)
+    if (rawDeployPath) {
+      rawPath = rawDeployPath
+      tomcatPathSource = 'property'
+    } else {
+      const finalName = resolvePomPlaceholders(parsedPom.warFinalName, placeholderCtx) || name
+      rawPath = '/' + finalName
+      tomcatPathSource = 'war'
+    }
+  } else if (rawPluginPath) {
     rawPath = rawPluginPath
     tomcatPathSource = 'plugin'
   } else if (rawPropPath) {
@@ -869,6 +931,7 @@ async function inspectF9Project(directory, { workspaceRoot = '', pomText = null,
     directory,
     name,
     displayName,
+    runMode,
     mainClass: mainClass || null,
     profileMainClasses,
     defaultProfile,
@@ -880,10 +943,13 @@ async function inspectF9Project(directory, { workspaceRoot = '', pomText = null,
     frontend,
     hotload: null,
     hasBootRunJvmArgs: true,
+    exportableConfigs,
     maven: {
       groupId: parsedPom.groupId,
       artifactId: name,
       version: parsedPom.version,
+      runMode,
+      warFinalName: resolvePomPlaceholders(parsedPom.warFinalName, placeholderCtx) || '',
       hasSpringBoot,
       tomcatPortSource,
       tomcatPathSource,
@@ -947,6 +1013,8 @@ async function scanWorkspaceForMaven(root, envContext = null) {
         const coord = pom.groupId && pom.artifactId ? `${pom.groupId}:${pom.artifactId}` : ''
         const isAggregator = pom.packaging === 'pom' && pom.modules.length > 0
         const hasRebelXml = await pathExists(join(dir, 'src', 'main', 'resources', 'rebel.xml'))
+        // 是否携带前台资源目录（用于更新打包弹窗标注「含前台资源」）
+        const hasWebapp = await pathExists(join(dir, 'src', 'main', 'webapp'))
         const node = {
           directory: dir,
           coord,
@@ -955,6 +1023,7 @@ async function scanWorkspaceForMaven(root, envContext = null) {
           packaging: pom.packaging,
           isAggregator,
           hasRebelXml,
+          hasWebapp,
           parentCoord: pom.parentGroupId && pom.parentArtifactId ? `${pom.parentGroupId}:${pom.parentArtifactId}` : null,
           dependencyCoords: pom.dependencies.filter(d => d.scope !== 'test').map(d => `${d.groupId}:${d.artifactId}`),
           modules: pom.modules,
@@ -1141,6 +1210,7 @@ function attachMavenTopology(f9Projects, { byCoord, aggregators }) {
       packaging: mod.packaging,
       directory: mod.directory,
       hasRebelXml: mod.hasRebelXml,
+      hasWebapp: mod.hasWebapp,
     }))
   }
 }

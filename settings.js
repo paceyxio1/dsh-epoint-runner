@@ -27,6 +27,12 @@ export function createEmptySettings() {
       mavenBin: '',
       mavenSettings: '',
       jrebelJar: '',
+      external: {
+        containerType: '',
+        containerHome: '',
+        startScript: '',
+        deployDir: '',
+      },
     },
     frontend: {
       pnpmBin: '',
@@ -57,6 +63,25 @@ function parseDebugPort(value, fallback = DEFAULT_DEBUG_PORT) {
   return num
 }
 
+const CONTAINER_TYPES = ['tomcat', 'tongweb']
+
+function parseContainerType(value) {
+  const trimmed = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (!trimmed) return ''
+  if (CONTAINER_TYPES.includes(trimmed)) return trimmed
+  throw new Error('容器类型只支持 tomcat 或 tongweb')
+}
+
+function normalizeExternalContainer(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {}
+  return {
+    containerType: parseContainerType(src.containerType),
+    containerHome: cleanPathInput(src.containerHome),
+    startScript: cleanPathInput(src.startScript),
+    deployDir: cleanPathInput(src.deployDir),
+  }
+}
+
 export function normalizeSettings(raw) {
   const base = createEmptySettings()
   const src = raw && typeof raw === 'object' ? raw : {}
@@ -75,6 +100,7 @@ export function normalizeSettings(raw) {
       mavenBin: cleanPathInput(f9.mavenBin),
       mavenSettings: cleanPathInput(f9.mavenSettings),
       jrebelJar: cleanPathInput(f9.jrebelJar),
+      external: normalizeExternalContainer(f9.external),
     },
     frontend: {
       pnpmBin: cleanPathInput(frontend.pnpmBin),
@@ -370,6 +396,8 @@ export async function detectMachineEnvironment({ forceRefresh = false, env = pro
     env.MAVEN_HOME || '',
     env.M2_HOME || '',
     env.F9_MAVEN_BIN || '',
+    env.CATALINA_HOME || '',
+    env.TONGWEB_HOME || '',
     env.JREBEL_JAR || '',
     env.JREBEL_HOME || '',
     env.REBEL_HOME || '',
@@ -401,6 +429,15 @@ export async function detectMachineEnvironment({ forceRefresh = false, env = pro
   ])
   const f9JrebelJar = await detectJrebelAgent({ env, javaHome: f9JavaInfo?.path, mavenBin: f9MavenBin })
 
+  const catalinaHome = String(env.CATALINA_HOME || '').trim()
+  const tongwebHome = String(env.TONGWEB_HOME || '').trim()
+  const detectedExternal = {
+    containerType: tongwebHome ? 'tongweb' : (catalinaHome ? 'tomcat' : ''),
+    containerHome: tongwebHome || catalinaHome,
+    startScript: '',
+    deployDir: '',
+  }
+
   let f9MavenSettings = ''
   if (f9MavenBin) {
     const confSettings = win32.join(win32.dirname(win32.dirname(f9MavenBin)), 'conf', 'settings.xml')
@@ -425,6 +462,7 @@ export async function detectMachineEnvironment({ forceRefresh = false, env = pro
       mavenBin: f9MavenBin,
       mavenSettings: f9MavenSettings,
       jrebelJar: f9JrebelJar,
+      external: detectedExternal,
     },
     frontend: {
       pnpmBin,
@@ -597,6 +635,82 @@ async function resolveOptionalFileEntry(manualValue, detectedValue, label) {
   }
 }
 
+async function resolveExistingDirEntry(manualValue, detectedValue, label) {
+  if (manualValue) {
+    const st = await stat(manualValue).catch(() => null)
+    const ok = Boolean(st?.isDirectory?.())
+    return {
+      value: ok ? manualValue : '',
+      manual: manualValue,
+      detected: detectedValue,
+      source: 'manual',
+      valid: ok,
+      status: ok ? 'manual' : 'invalid',
+      version: '',
+      message: ok ? '' : `找不到指定的 ${label}：${manualValue}`,
+    }
+  }
+  if (detectedValue) {
+    return {
+      value: detectedValue,
+      manual: '',
+      detected: detectedValue,
+      source: 'auto',
+      valid: true,
+      status: 'auto',
+      version: '',
+      message: '',
+    }
+  }
+  return {
+    value: '',
+    manual: '',
+    detected: '',
+    source: 'none',
+    valid: true,
+    status: 'optional-empty',
+    version: '',
+    message: '',
+  }
+}
+
+function resolveContainerTypeEntry(manualValue, detectedValue) {
+  if (manualValue) {
+    return {
+      value: manualValue,
+      manual: manualValue,
+      detected: detectedValue,
+      source: 'manual',
+      valid: true,
+      status: 'manual',
+      version: '',
+      message: '',
+    }
+  }
+  if (detectedValue) {
+    return {
+      value: detectedValue,
+      manual: '',
+      detected: detectedValue,
+      source: 'auto',
+      valid: true,
+      status: 'auto',
+      version: '',
+      message: '',
+    }
+  }
+  return {
+    value: '',
+    manual: '',
+    detected: '',
+    source: 'none',
+    valid: true,
+    status: 'optional-empty',
+    version: '',
+    message: '',
+  }
+}
+
 export async function inspectEffectiveEnvironment(settings, { forceRefresh = false, env = process.env } = {}) {
   const norm = normalizeSettings(settings)
   const detected = await detectMachineEnvironment({
@@ -630,6 +744,15 @@ export async function inspectEffectiveEnvironment(settings, { forceRefresh = fal
     : detected.f9.jrebelJar
   const f9Jrebel = await resolveOptionalFileEntry(norm.f9.jrebelJar, detectedJrebel, 'JRebel Agent')
 
+  const extManual = norm.f9.external
+  const extDetected = detected.f9.external
+  const extType = resolveContainerTypeEntry(extManual.containerType, extManual.containerHome ? extManual.containerType : extDetected.containerType)
+  const extHome = await resolveExistingDirEntry(extManual.containerHome, extManual.containerHome ? '' : extDetected.containerHome, 'F9 部署容器目录')
+  const extStartScript = await resolveOptionalFileEntry(extManual.startScript, '', '容器启动脚本')
+  const extDeployDir = extManual.deployDir
+    ? await resolveExistingDirEntry(extManual.deployDir, '', '容器部署目录')
+    : { value: '', manual: '', detected: '', source: 'none', valid: true, status: 'optional-empty', version: '', message: '' }
+
   return {
     settings: norm,
     detected,
@@ -643,6 +766,12 @@ export async function inspectEffectiveEnvironment(settings, { forceRefresh = fal
         mavenBin: f9Maven,
         mavenSettings: f9Settings,
         jrebelJar: f9Jrebel,
+        external: {
+          containerType: extType,
+          containerHome: extHome,
+          startScript: extStartScript,
+          deployDir: extDeployDir,
+        },
       },
       frontend: {
         pnpmBin: fePnpm,
@@ -663,6 +792,12 @@ export async function inspectEffectiveEnvironment(settings, { forceRefresh = fal
         mavenBin: f9Maven.value,
         mavenSettings: f9Settings.value,
         jrebelJar: f9Jrebel.value,
+        external: {
+          containerType: extType.value,
+          containerHome: extHome.value,
+          startScript: extStartScript.value,
+          deployDir: extDeployDir.value,
+        },
       },
       frontend: {
         pnpmBin: fePnpm.value,
@@ -687,6 +822,9 @@ export async function validateSettingsBeforeSave(nextSettings, { env = process.e
     inspected.resolved.f9.mavenBin,
     inspected.resolved.f9.mavenSettings,
     inspected.resolved.f9.jrebelJar,
+    inspected.resolved.f9.external.containerHome,
+    inspected.resolved.f9.external.startScript,
+    inspected.resolved.f9.external.deployDir,
     inspected.resolved.frontend.pnpmBin,
     inspected.resolved.frontend.npmBin,
     inspected.resolved.frontend.yarnBin,

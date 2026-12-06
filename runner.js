@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import { access, copyFile, mkdir, readdir, rename, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { basename, join, win32 } from 'node:path'
+import { basename, dirname, join, win32 } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 import { detectJrebelAgent, inspectEffectiveEnvironment } from './settings.js'
+import { inspectTomcatHttpPort } from './project.js'
 import { javaArchitecture, resolveJrebelJvmOption } from './jrebel.js'
 
 export { resolveJrebelJvmOption } from './jrebel.js'
@@ -226,8 +227,194 @@ export function buildMavenEnv({
   return env
 }
 
+export const DEPLOY_READY_PATTERN = /Server startup in \[[^\]]*\]/i
+
+function containerJvmOptions({ debug, debugPort, debugSuspend, jrebelJar, jrebel, javaHome }) {
+  const arch32 = javaArchitecture(javaHome) === 'x86'
+  const configuredAgent = jrebelJar ? win32.normalize(jrebelJar.trim()).toLowerCase() : ''
+  const opts = ['-Dfile.encoding=UTF-8', '-Xms512m', arch32 ? '-Xmx1024m' : '-Xmx2048m']
+  if (debug) {
+    opts.push(`-agentlib:jdwp=transport=dt_socket,server=y,suspend=${debugSuspend ? 'y' : 'n'},address=127.0.0.1:${debugPort}`)
+  }
+  if (jrebel && jrebelJar) opts.push(resolveJrebelJvmOption(jrebelJar, javaHome))
+  const filterManaged = (value, javaEnvironment = false) =>
+    jvmArguments(value, javaEnvironment).filter(argument => !isManagedJvmAgent(argument, configuredAgent, javaEnvironment))
+  const inheritedJava = filterManaged(process.env.JAVA_OPTS, true)
+  const inheritedCatalina = filterManaged(process.env.CATALINA_OPTS, true)
+  return {
+    javaOpts: [...inheritedJava, ...opts].join(' '),
+    catalinaOpts: [...inheritedCatalina, ...opts].join(' '),
+  }
+}
+
+export function buildContainerEnv({
+  type = 'tomcat',
+  home = '',
+  javaHome = '',
+  debug = false,
+  debugPort = DEFAULT_DEBUG_PORT,
+  debugSuspend = true,
+  jrebelJar = '',
+  jrebel = Boolean(jrebelJar),
+} = {}) {
+  const env = {}
+  if (javaHome) {
+    env.JAVA_HOME = javaHome
+    const javaBin = win32.join(javaHome, 'bin')
+    const currentPath = process.env.Path || process.env.PATH || ''
+    env.Path = currentPath ? `${javaBin};${currentPath}` : javaBin
+    env.PATH = env.Path
+  }
+  if (type === 'tomcat' && home) env.CATALINA_HOME = home
+  const { javaOpts, catalinaOpts } = containerJvmOptions({ debug, debugPort, debugSuspend, jrebelJar, jrebel, javaHome })
+  env.JAVA_OPTS = javaOpts
+  if (type === 'tomcat') env.CATALINA_OPTS = catalinaOpts
+  const configuredAgent = configuredAgentSafe(jrebelJar)
+  for (const key of ['JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS']) {
+    const all = jvmArguments(process.env[key], true)
+    const filtered = all.filter(argument => !isManagedJvmAgent(argument, configuredAgent, true))
+    if (filtered.length !== all.length) env[key] = filtered.join(' ')
+  }
+  return env
+}
+
+function configuredAgentSafe(jrebelJar) {
+  return jrebelJar ? win32.normalize(jrebelJar.trim()).toLowerCase() : ''
+}
+
+export function resolveDeployContainer(external = {}, overrides = {}) {
+  const pick = (...values) => {
+    for (const value of values) {
+      if (typeof value === 'string' && value.trim()) return value.trim()
+    }
+    return ''
+  }
+  const home = pick(overrides.containerHome, external.containerHome)
+  if (!home) {
+    throw new Error('部署式工程需要外部容器：请在「环境配置 → F9 外部容器」填写 Tomcat 或 TongWeb 安装目录')
+  }
+  let type = pick(overrides.containerType, external.containerType).toLowerCase()
+  if (type && type !== 'tomcat' && type !== 'tongweb') {
+    throw new Error('容器类型只支持 tomcat 或 tongweb：' + type)
+  }
+  if (!type) type = 'tomcat'
+  const startScript = pick(overrides.startScript, external.startScript)
+    || (type === 'tomcat' ? win32.join(home, 'bin', 'catalina.bat') : '')
+  const deployDir = pick(overrides.deployDir, external.deployDir)
+    || (type === 'tomcat' ? win32.join(home, 'webapps') : win32.join(home, 'applications'))
+  return { type, home, startScript, deployDir }
+}
+
+export async function collectBuiltWars(projectDir) {
+  const targetDir = win32.join(projectDir, 'target')
+  const entries = await readdir(targetDir, { withFileTypes: true }).catch(() => [])
+  const wars = []
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.war')) continue
+    if (/^original-/i.test(entry.name) || /-sources\.war$|-javadoc\.war$/i.test(entry.name)) continue
+    const path = win32.join(targetDir, entry.name)
+    const info = await stat(path).catch(() => null)
+    wars.push({ name: entry.name, path, mtimeMs: info?.mtimeMs ?? 0 })
+  }
+  return wars.sort((a, b) => b.mtimeMs - a.mtimeMs)
+}
+
+const REBEL_XML_PATH = (dir) => win32.join(dir, 'rebel.xml')
+
+function rebelXmlId(warClassesDir) {
+  return basename(win32.dirname(warClassesDir)) || 'application'
+}
+
+function rebelClasspathDirs(warClassesDir, relatedModules) {
+  const wanted = []
+  const pushDir = dir => {
+    const norm = win32.normalize(dir).replace(/\\/g, '/').replace(/\/+$/, '')
+    if (!wanted.some(existing => existing.toLowerCase() === norm.toLowerCase())) wanted.push(norm)
+  }
+  pushDir(warClassesDir)
+  for (const mod of (Array.isArray(relatedModules) ? relatedModules : [])) {
+    if (!mod || mod.packaging === 'pom' || !mod.directory) continue
+    pushDir(win32.join(mod.directory, 'target', 'classes'))
+  }
+  return wanted
+}
+
+function rebelDirTags(dirs) {
+  return dirs.map(dir => `\t\t<dir name="${dir}"></dir>`).join('\n')
+}
+
+/**
+ * 把关联模块的 target/classes 补进 war 的 rebel.xml classpath：
+ * JRebel 启动时读取 rebel.xml 一次，模块类若只从无 rebel.xml 的 jar 加载则永远无法热重载；
+ * IDEA 生成的 rebel.xml 只含 war 自身目录，这里负责补齐模块目录（幂等，已存在则跳过）。
+ * 返回新增的 dir 数量（0 表示无需变更）。
+ */
+export async function patchWarRebelXml(warClassesDir, relatedModules = []) {
+  const wanted = rebelClasspathDirs(warClassesDir, relatedModules)
+  const rebelPath = REBEL_XML_PATH(warClassesDir)
+  let xml = null
+  try {
+    xml = await readFile(rebelPath, 'utf8')
+  } catch {
+    xml = null
+  }
+  if (!xml || !xml.includes('<')) {
+    const webDir = win32.join(win32.dirname(warClassesDir), 'src', 'main', 'webapp').replace(/\\/g, '/')
+    const generated = `<?xml version="1.0" encoding="UTF-8"?>\n`
+      + `<!-- Generated by dsh-f10-runner：为 war 及关联模块目录启用 JRebel 热加载 -->\n`
+      + `<application xmlns="http://www.zeroturnaround.com" xsi:schemaLocation="http://www.zeroturnaround.com http://update.zeroturnaround.com/jrebel/rebel-2_3.xsd" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n`
+      + `\t<id>${rebelXmlId(warClassesDir)}</id>\n`
+      + `\t<classpath>\n${rebelDirTags(wanted)}\n\t</classpath>\n`
+      + `\t<web>\n\t\t<link target="/">\n\t\t\t<dir name="${webDir}"></dir>\n\t\t</link>\n\t</web>\n`
+      + `</application>\n`
+    await writeFile(rebelPath, generated, 'utf8')
+    return wanted.length
+  }
+  const lowerXml = xml.toLowerCase()
+  const missing = wanted.filter(dir => !lowerXml.includes(`name="${dir.toLowerCase()}"`))
+  if (!missing.length || !xml.includes('</classpath>')) return 0
+  const patched = xml.replace('</classpath>', `${rebelDirTags(missing)}\n\t</classpath>`)
+  await writeFile(rebelPath, patched, 'utf8')
+  return missing.length
+}
+
+export async function syncModuleClassesIntoWarOutput(warOutputDir, relatedModules = []) {
+  const modules = (Array.isArray(relatedModules) ? relatedModules : []).filter(mod => mod && mod.packaging !== 'pom' && mod.directory)
+  if (!modules.length) return 0
+  await mkdir(warOutputDir, { recursive: true })
+  let synced = 0
+  for (const mod of modules) {
+    const srcRoot = win32.join(mod.directory, 'target', 'classes')
+    const walk = async dir => {
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+      for (const entry of entries) {
+        const child = win32.join(dir, entry.name)
+        if (entry.isDirectory()) {
+          await walk(child)
+          continue
+        }
+        if (!entry.name.toLowerCase().endsWith('.class')) continue
+        const rel = win32.relative(srcRoot, child)
+        const dst = win32.join(warOutputDir, rel)
+        const [srcInfo, dstInfo] = await Promise.all([stat(child).catch(() => null), stat(dst).catch(() => null)])
+        if (srcInfo && dstInfo && dstInfo.mtimeMs >= srcInfo.mtimeMs) continue
+        await mkdir(dirname(dst), { recursive: true })
+        await copyFile(child, dst)
+        synced++
+      }
+    }
+    await walk(srcRoot)
+  }
+  return synced
+}
+
 function frontendKey(directory) {
   return directory + '::frontend'
+}
+
+function mainKey(directory, mainClass = '') {
+  // 每个 main 类独立槽位：目录::main::主类全名，支持同时调试多个 main
+  return directory + '::main' + (mainClass ? '::' + mainClass : '')
 }
 
 async function collectBuiltJars(buildDir) {
@@ -310,6 +497,11 @@ export function createRunner({
       return
     }
 
+    if (run.mainRun && run.status === 'starting') {
+      run.startMarker = true
+      void markReady(run)
+    }
+
     if (run.debug && run.debugPattern.test(line)) {
       if (run.debugSuspend === false) {
         if (!run.debugPortAnnounced) {
@@ -333,6 +525,10 @@ export function createRunner({
       }
       if (/\bRunning war on\b/i.test(line)) {
         run.tomcatLoading = true
+        void markReady(run)
+      }
+      if (run.runMode === 'deploy' && DEPLOY_READY_PATTERN.test(line)) {
+        run.startMarker = true
         void markReady(run)
       }
       if (/Starting ProtocolHandler|开始协议处理句柄/i.test(line)
@@ -368,10 +564,11 @@ export function createRunner({
 
   async function markReady(run) {
     if (!run.active || (!run.startMarker && !run.tomcatLoading) || run.status === 'stopping' || run.status === 'running') return
-    if (await listening(run.port) && run.active && run.status !== 'stopping') {
+    const reachable = run.mainRun || await listening(run.port)
+    if (reachable && run.active && run.status !== 'stopping') {
       run.status = 'running'
-      const readyUrl = run.target === 'frontend' ? (run.resolvedUrl || run.url) : run.project.url
-      recordEvent(run, 'ok', `已就绪${readyUrl ? '：' + readyUrl : ''}`)
+      const readyUrl = run.target === 'frontend' ? (run.resolvedUrl || run.url) : (run.url || run.project.url)
+      recordEvent(run, 'ok', `已就绪${readyUrl ? '：' + readyUrl : (run.mainRun ? '（主类进程）' : '')}`)
     }
   }
 
@@ -379,7 +576,7 @@ export function createRunner({
     if (!run) {
       return target === 'frontend'
         ? { status: 'idle', active: false, port: null, url: null, installing: false, installState: null, missingDeps: false, recentEvents: [], ...(includeLogs ? { logs: [] } : {}) }
-        : { status: 'idle', active: false, hotloadReady: false, hotloadCount: 0, compiling: false, compileState: null, recentEvents: [], ...(includeLogs ? { logs: [] } : {}) }
+        : { status: 'idle', active: false, runMode: null, mainRun: false, mainClass: '', hotloadReady: false, hotloadCount: 0, compiling: false, compileState: null, recentEvents: [], ...(includeLogs ? { logs: [] } : {}) }
     }
     if ((run.startMarker || run.tomcatLoading) && run.status === 'starting') void markReady(run)
     const recentEvents = (run.events || []).slice(-10).reverse()
@@ -402,8 +599,13 @@ export function createRunner({
     }
     return {
       framework: run.framework || 'f10',
+      runMode: run.runMode || null,
+      mainRun: Boolean(run.mainRun),
+      mainClass: run.mainClass || null,
       status: run.status,
       active: run.active,
+      port: run.port,
+      url: run.url || null,
       debug: run.debug,
       debugPort: run.debug ? run.debugPort : null,
       debugSuspend: run.debug ? run.debugSuspend !== false : null,
@@ -433,6 +635,13 @@ export function createRunner({
     const direct = runs.get(directory)
     const run = direct?.target === 'frontend' ? direct : runs.get(frontendKey(directory))
     return formatStatus(run, includeLogs, 'frontend')
+  }
+
+  function listMainRuns(directory, includeLogs = false) {
+    const prefix = mainKey(directory) + '::'
+    return [...runs.entries()]
+      .filter(([key, run]) => key.startsWith(prefix) && run && run.target === 'backend')
+      .map(([, run]) => formatStatus(run, includeLogs, 'backend'))
   }
 
   function watch(run, handle) {
@@ -467,13 +676,26 @@ export function createRunner({
     )
   }
 
-  function assertPortsAvailable(requestedPorts) {
+  function assertPortsAvailable(requestedPorts, excludeRun = null) {
     for (const other of runs.values()) {
-      if (!other.active) continue
+      if (!other.active || other === excludeRun) continue
       if (other.ports.some(port => requestedPorts.includes(port))) {
         throw new Error('另一个由插件启动的服务正在使用所需端口')
       }
     }
+  }
+
+  // 调试端口被占用时自动向后顺延（HTTP 应用端口保持不变），避免多工程同时调试互相顶端口
+  async function findFreeDebugPort(startPort, httpPort, tries = 10) {
+    let candidate = startPort
+    for (let offset = 0; offset < tries; offset++, candidate++) {
+      if (candidate > 65535) break
+      if (httpPort && candidate === httpPort) continue
+      const takenByRun = [...runs.values()].some(other => other.active && (other.ports || []).includes(candidate))
+      if (takenByRun) continue
+      if (!(await portBusy(candidate))) return candidate
+    }
+    throw new Error(`调试端口 ${startPort} 起连续 ${tries} 个端口均被占用，请在启动选项中更换起始调试端口`)
   }
 
   function buildF9PrebuildSteps(project, settings, mavenBin) {
@@ -763,6 +985,10 @@ export function createRunner({
       mavenBin = '',
       mavenSettings = '',
       jrebelJar = '',
+      containerType = '',
+      containerHome = '',
+      startScript = '',
+      deployDir = '',
     } = opts
     if (runs.get(project.directory)?.active) throw new Error('该项目已有启动任务')
     const isF9 = project.framework === 'f9'
@@ -771,9 +997,19 @@ export function createRunner({
     }
     if (profile && !project.profiles.includes(profile)) throw new Error('该项目没有这个依赖配置')
 
-    const resolvedDebugPort = debug ? validPort(debugPort ?? DEFAULT_DEBUG_PORT, '调试端口') : DEFAULT_DEBUG_PORT
-    if (debug && project.port === resolvedDebugPort) {
-      throw new Error('应用端口和调试端口同为 ' + resolvedDebugPort)
+    const preferredDebugPort = debug ? validPort(debugPort ?? DEFAULT_DEBUG_PORT, '调试端口') : DEFAULT_DEBUG_PORT
+    if (debug && preferredDebugPort === project.port) {
+      throw new Error('应用端口和调试端口同为 ' + preferredDebugPort)
+    }
+    // 调试端口被占用（系统占用或插件其他运行中的服务占用）时自动顺延
+    let resolvedDebugPort = preferredDebugPort
+    let debugPortShift = null
+    if (debug) {
+      const freePort = await findFreeDebugPort(preferredDebugPort, project.port)
+      if (freePort !== preferredDebugPort) {
+        debugPortShift = { from: preferredDebugPort, to: freePort }
+        resolvedDebugPort = freePort
+      }
     }
     const requestedPorts = [project.port, ...(debug ? [resolvedDebugPort] : [])]
     assertPortsAvailable(requestedPorts)
@@ -789,6 +1025,8 @@ export function createRunner({
       : null
     const explicitAgent = (typeof jrebelJar === 'string' && jrebelJar.trim()) || envSnap?.settings?.f9?.jrebelJar
     const f10Launcher = isF9 ? '' : resolveF10LauncherPath(project, { gradleLauncher }, envSnap)
+    const isDeploy = isF9 && project.runMode === 'deploy'
+    const containerOverrides = { containerType, containerHome, startScript, deployDir }
 
     const hotloadDirs = !isF9 && project.hotload?.classfileEnabled ? (project.hotload.classDirs || []) : []
     const run = {
@@ -796,16 +1034,30 @@ export function createRunner({
       framework: isF9 ? 'f9' : 'f10',
       project,
       cwd: project.directory,
+      runMode: project.runMode || 'embedded',
+      url: null,
+      container: null,
       port: project.port,
       ports: requestedPorts,
-      portChecks: [[project.port, '应用'], ...(debug ? [[resolvedDebugPort, '调试']] : [])],
+      portChecks: isDeploy ? [] : [[project.port, '应用'], ...(debug ? [[resolvedDebugPort, '调试']] : [])],
       verifyLauncher: isF9
         ? async () => {
             const detected = project.maven?.toolchain
             if (jrebel && !explicitAgent && (toolchain.javaHome !== detected?.javaHome || toolchain.mavenBin !== detected?.mavenBin)) {
               toolchain.jrebelJar = await detectJrebelAgent(toolchain) || toolchain.jrebelJar
             }
-            return verifyF9Toolchain(toolchain, { requireJrebel: Boolean(jrebel) })
+            await verifyF9Toolchain(toolchain, { requireJrebel: Boolean(jrebel) })
+            if (isDeploy) {
+              // 配置了外部容器则走部署流程；解析失败或未配置时回退为内嵌 Tomcat 7 直跑
+              try {
+                const container = resolveDeployContainer(envSnap?.effective?.f9?.external || {}, containerOverrides)
+                await checkFileExists(container.startScript)
+                run.container = container
+              } catch {
+                run.container = null
+                run.embeddedFallback = true
+              }
+            }
           }
         : async () => {
             if (!f10Launcher) {
@@ -844,8 +1096,157 @@ export function createRunner({
       compileHandle: prevRun?.compileHandle || null,
     }
     runs.set(project.directory, run)
+    if (debugPortShift) {
+      recordEvent(run, 'warn', `调试端口 ${debugPortShift.from} 被占用，已自动改用 ${debugPortShift.to}`)
+      append(run, `${logTag(run)} 调试端口 ${debugPortShift.from} 被占用，已自动改用 ${debugPortShift.to}（应用端口 ${project.port} 不变）。`)
+    }
 
-    if (isF9) {
+    if (isDeploy) {
+      run.launch = launch(run, async () => {
+        const syncPrebuild = async () => {
+          if (run.syncModules && (project.maven?.relatedModules?.length > 0)) {
+            recordEvent(run, 'info', `正在同步 ${project.maven.relatedModules.length} 个源码模块…`)
+            const steps = buildF9PrebuildSteps(project, toolchain.mavenSettings, toolchain.mavenBin)
+            const preEnv = buildMavenEnv({
+              javaHome: toolchain.javaHome,
+              mavenBin: toolchain.mavenBin,
+              jrebelJar: toolchain.jrebelJar,
+              jrebel: false,
+            })
+            const synced = await runMavenPrebuildSteps(run, steps, preEnv)
+            if (!synced || run.controller.signal.aborted) return false
+          }
+          return true
+        }
+
+        if (run.container) {
+          const container = run.container
+
+          // 端口优先级：pom properties 的 maven.tomcat.port（部署式标准版约定）> 容器 server.xml > 工程展示端口
+          const pomDeclaresPort = project.maven?.tomcatPortSource === 'property' && project.port
+          let containerXmlPort = null
+          if (!pomDeclaresPort && container.type === 'tomcat') {
+            containerXmlPort = await inspectTomcatHttpPort(container.home).catch(() => null)
+          }
+          const deployPort = pomDeclaresPort ? project.port : (containerXmlPort || project.port || 8080)
+          if (container.type === 'tomcat') {
+            const actualXmlPort = containerXmlPort ?? await inspectTomcatHttpPort(container.home).catch(() => null)
+            if (actualXmlPort && actualXmlPort !== deployPort) {
+              recordEvent(run, 'warn', `容器 server.xml 的 HTTP 端口（${actualXmlPort}）与 pom 声明的 maven.tomcat.port（${deployPort}）不一致，应用将监听 ${deployPort}，请调整容器 conf/server.xml`)
+            }
+          }
+          run.port = deployPort
+          run.url = 'http://localhost:' + deployPort + (project.contextPath || '/')
+          const deployPorts = [deployPort, ...(run.debug ? [run.debugPort] : [])]
+          assertPortsAvailable(deployPorts, run)
+          run.ports = deployPorts
+
+          const synced = await syncPrebuild()
+          if (!synced || run.controller.signal.aborted) return null
+
+          // 打包前补写 rebel.xml：把关联模块目录写进 classpath，随 war 一起部署，模块 class 才可热重载
+          try {
+            const addedDirs = await patchWarRebelXml(win32.join(project.directory, 'target', 'classes'), project.maven?.relatedModules)
+            if (addedDirs > 0) recordEvent(run, 'info', `已把 ${addedDirs} 个关联模块目录写入 rebel.xml，模块 class 支持热重载`)
+          } catch (error) {
+            append(run, `${logTag(run)} rebel.xml 补写失败：${message(error)}`, false)
+          }
+
+          recordEvent(run, 'info', '正在打包 war（package -DskipTests）…')
+          const packageEnv = buildMavenEnv({
+            javaHome: toolchain.javaHome,
+            mavenBin: toolchain.mavenBin,
+            jrebelJar: toolchain.jrebelJar,
+            jrebel: false,
+          })
+          const packageStep = [{
+            cwd: project.directory,
+            label: project.name,
+            argv: buildMavenArguments({
+              mavenBin: toolchain.mavenBin,
+              goals: ['package', '-DskipTests'],
+              profile: run.selectedProfile,
+              settings: toolchain.mavenSettings,
+            }),
+          }]
+          const packaged = await runMavenPrebuildSteps(run, packageStep, packageEnv)
+          if (!packaged || run.controller.signal.aborted) return null
+
+          const wars = await collectBuiltWars(project.directory)
+          if (!wars.length) {
+            throw new Error('打包完成，但在 target 目录未找到 war 产物，请检查 pom.xml 的 war 配置')
+          }
+          const contextName = (project.contextPath || ('/' + project.name)).replace(/^\/+|\/+$/g, '') || project.name
+          const deployedWarPath = win32.join(container.deployDir, contextName + '.war')
+          const deployedDir = win32.join(container.deployDir, contextName)
+          await mkdir(container.deployDir, { recursive: true })
+          await rm(deployedWarPath, { force: true, recursive: true })
+          await rm(deployedDir, { force: true, recursive: true })
+          await copyFile(wars[0].path, deployedWarPath)
+          recordEvent(run, 'info', `已部署 war：${wars[0].name} → ${deployedWarPath}`)
+
+          const env = buildContainerEnv({
+            type: container.type,
+            home: container.home,
+            javaHome: toolchain.javaHome,
+            debug: run.debug,
+            debugPort: run.debugPort,
+            debugSuspend: run.debugSuspend,
+            jrebelJar: toolchain.jrebelJar,
+            jrebel: run.jrebel,
+          })
+          const argv = [...cmdPrefix(), container.startScript, ...(container.type === 'tomcat' ? ['run'] : [])]
+          return { argv, env }
+        }
+
+        // 未配置外部容器：内嵌 Tomcat 7 直跑（tomcat7-maven-plugin 全限定目标，与 1.0.0.0 内嵌模式同款）
+        recordEvent(run, 'info', '未配置外部容器，以内嵌 Tomcat 7 直跑（org.apache.tomcat.maven:tomcat7-maven-plugin:2.2:run）')
+        run.port = project.port || 8080
+        run.url = 'http://localhost:' + run.port + (project.contextPath || '/')
+        const embeddedPorts = [run.port, ...(run.debug ? [run.debugPort] : [])]
+        assertPortsAvailable(embeddedPorts, run)
+        run.ports = embeddedPorts
+
+        const synced = await syncPrebuild()
+        if (!synced || run.controller.signal.aborted) return null
+
+        // JRebel 只在 JVM 启动时读取一次 rebel.xml：补写关联模块目录后，
+        // 热编译同步到 war 输出目录（或模块自身 target/classes）的 class 才会被重载
+        try {
+          const addedDirs = await patchWarRebelXml(win32.join(project.directory, 'target', 'classes'), project.maven?.relatedModules)
+          if (addedDirs > 0) recordEvent(run, 'info', `已把 ${addedDirs} 个关联模块目录写入 rebel.xml，模块 class 支持热重载`)
+        } catch (error) {
+          append(run, `${logTag(run)} rebel.xml 补写失败：${message(error)}`, false)
+        }
+
+        const extraArgs = ['-Dmaven.tomcat.port=' + run.port]
+        // Tomcat 7 的 context path 不允许以 / 结尾（展示用 contextPath 带尾斜杠，需归一化）
+        const tomcatContextPath = (project.contextPath || '').replace(/\/+$/, '') || '/'
+        if (tomcatContextPath !== '/') {
+          extraArgs.push('-Dmaven.tomcat.path=' + tomcatContextPath)
+        } else {
+          extraArgs.push('-Dmaven.tomcat.path=/')
+        }
+        return {
+          argv: buildMavenArguments({
+            mavenBin: toolchain.mavenBin,
+            goals: ['org.apache.tomcat.maven:tomcat7-maven-plugin:2.2:run'],
+            profile: run.selectedProfile,
+            settings: toolchain.mavenSettings,
+            extraArgs,
+          }),
+          env: buildMavenEnv({
+            javaHome: toolchain.javaHome,
+            mavenBin: toolchain.mavenBin,
+            debug: run.debug,
+            debugPort: run.debugPort,
+            debugSuspend: run.debugSuspend,
+            jrebelJar: toolchain.jrebelJar,
+            jrebel: run.jrebel,
+          }),
+        }
+      })
+    } else if (isF9) {
       run.launch = launch(run, async () => {
         const startupEnv = buildMavenEnv({
           javaHome: toolchain.javaHome,
@@ -900,6 +1301,144 @@ export function createRunner({
     const spec = resolveFrontendSpec(project, envSnap)
     if (!spec) throw new Error('该项目未检测到前端工程')
     return startFrontendSpec(project, spec, { port })
+  }
+
+  async function startMain(project, opts = {}) {
+    if (closed) throw new Error('插件正在关闭')
+    const envSnap = await readEnvSnapshot()
+    const {
+      mainClass = '',
+      debug = true,
+      debugSuspend = false,
+      debugPort = envSnap?.effective?.defaults?.debugPort || DEFAULT_DEBUG_PORT,
+      jrebel = true,
+      syncModules = true,
+      javaHome = '',
+      mavenBin = '',
+      mavenSettings = '',
+      jrebelJar = '',
+      workingDir = '',
+      programArgs = '',
+    } = opts
+    if (!mainClass || !/^[\w.$]+$/.test(mainClass)) {
+      throw new Error('请提供合法的主类全名（如 com.epoint.xxx.JingJiaTestTool）')
+    }
+    // 每个 main 类独立槽位（目录::main::主类全名）：可同时调试多个 main；war 工程槽位不受影响
+    if (runs.get(mainKey(project.directory, mainClass))?.active) {
+      throw new Error(`${mainClass} 已在调试运行中，请先停止它或等待其退出`)
+    }
+    let resolvedDebugPort = debug ? validPort(debugPort ?? DEFAULT_DEBUG_PORT, '调试端口') : DEFAULT_DEBUG_PORT
+    let mainDebugPortShift = null
+    if (debug) {
+      // main 调试进程无 HTTP 端口，仅按调试端口顺延
+      const freePort = await findFreeDebugPort(resolvedDebugPort, null)
+      if (freePort !== resolvedDebugPort) {
+        mainDebugPortShift = { from: resolvedDebugPort, to: freePort }
+        resolvedDebugPort = freePort
+      }
+    }
+    const toolchain = resolveF9ToolchainOptions(project, { javaHome, mavenBin, mavenSettings, jrebelJar }, envSnap)
+    const explicitAgent = (typeof jrebelJar === 'string' && jrebelJar.trim()) || envSnap?.settings?.f9?.jrebelJar
+    const prevRun = runs.get(mainKey(project.directory, mainClass))
+    const run = {
+      target: 'backend',
+      framework: 'f9',
+      runMode: 'main',
+      mainRun: true,
+      project,
+      cwd: workingDir || dirname(project.directory),
+      url: null,
+      port: null,
+      ports: debug ? [resolvedDebugPort] : [],
+      portChecks: debug ? [[resolvedDebugPort, '调试']] : [],
+      verifyLauncher: async () => {
+        const detected = project.maven?.toolchain
+        if (jrebel && !explicitAgent && (toolchain.javaHome !== detected?.javaHome || toolchain.mavenBin !== detected?.mavenBin)) {
+          toolchain.jrebelJar = await detectJrebelAgent(toolchain) || toolchain.jrebelJar
+        }
+        await verifyF9Toolchain(toolchain, { requireJrebel: Boolean(jrebel) })
+      },
+      status: 'starting',
+      active: true,
+      logs: [],
+      events: prevRun?.events ? prevRun.events.slice(-10) : [],
+      debug: Boolean(debug),
+      debugPort: resolvedDebugPort,
+      debugSuspend: debug ? Boolean(debugSuspend) : true,
+      debugPortAnnounced: false,
+      debugPattern: new RegExp('\\bListening for transport dt_socket at address:\\s*(?:[^\\s:]+:)?' + resolvedDebugPort + '\\b'),
+      selectedProfile: '',
+      effectiveProfile: '',
+      mainClass,
+      syncModules: syncModules !== false,
+      jrebel: Boolean(jrebel),
+      gradleLauncher: '',
+      toolchainOverrides: { javaHome, mavenBin, mavenSettings, jrebelJar },
+      tomcatLoading: false,
+      startedAt: new Date().toISOString(),
+      controller: new AbortController(),
+      preBuildHandle: null,
+      hotloadReady: false,
+      hotloadCount: 0,
+      lastHotloadAt: null,
+      compiling: Boolean(prevRun?.compiling),
+      compileState: prevRun?.compileState || null,
+      compileController: prevRun?.compileController || null,
+      compileHandle: prevRun?.compileHandle || null,
+    }
+    runs.set(mainKey(project.directory, mainClass), run)
+    if (mainDebugPortShift) {
+      recordEvent(run, 'warn', `调试端口 ${mainDebugPortShift.from} 被占用，已自动改用 ${mainDebugPortShift.to}`)
+      append(run, `${logTag(run)} 调试端口 ${mainDebugPortShift.from} 被占用，已自动改用 ${mainDebugPortShift.to}。`)
+    }
+
+    run.launch = launch(run, async () => {
+      // exec:java 的 classpath 来自本地仓库的模块 jar：先同步关联模块（install），
+      // 否则模块里新增/改动的类（如 standard.JingJiaTestTool）会报 ClassNotFoundException
+      if (run.syncModules && (project.maven?.relatedModules?.length > 0)) {
+        recordEvent(run, 'info', `正在同步 ${project.maven.relatedModules.length} 个源码模块…`)
+        const steps = buildF9PrebuildSteps(project, toolchain.mavenSettings, toolchain.mavenBin)
+        const preEnv = buildMavenEnv({
+          javaHome: toolchain.javaHome,
+          mavenBin: toolchain.mavenBin,
+          jrebelJar: toolchain.jrebelJar,
+          jrebel: false,
+        })
+        const synced = await runMavenPrebuildSteps(run, steps, preEnv)
+        if (!synced || run.controller.signal.aborted) return false
+      }
+      // 等同 IDEA Application(Rebel Debug)：mvn -f <war pom> exec:java，
+      // 工作目录默认为分支根（war 工程父目录），MAVEN_OPTS 注入 JDWP + JRebel
+      const extraArgs = [
+        '-f', win32.join(project.directory, 'pom.xml'),
+        '-Dexec.mainClass=' + mainClass,
+        '-Dexec.cleanupDaemonThreads=false',
+        // IDEA 的 Application 启动会把 provided 依赖（如 war 里的 servlet-api）放进 classpath，
+        // exec:java 默认只含 compile+runtime，推送/HTTP 工具类会报 NoClassDefFoundError，
+        // 这里用 classpathScope=compile（compile+provided+system）对齐 IDEA 行为
+        '-Dexec.classpathScope=compile',
+      ]
+      if (programArgs) extraArgs.push('-Dexec.args=' + programArgs)
+      return {
+        argv: buildMavenArguments({
+          mavenBin: toolchain.mavenBin,
+          goals: ['org.codehaus.mojo:exec-maven-plugin:3.1.0:java'],
+          settings: toolchain.mavenSettings,
+          extraArgs,
+        }),
+        env: buildMavenEnv({
+          javaHome: toolchain.javaHome,
+          mavenBin: toolchain.mavenBin,
+          debug: run.debug,
+          debugPort: run.debugPort,
+          debugSuspend: run.debugSuspend,
+          jrebelJar: toolchain.jrebelJar,
+          jrebel: run.jrebel,
+        }),
+      }
+    })
+    await run.launch
+    return listMainRuns(project.directory, true)[0] || formatStatus(null, true, 'backend')
   }
 
   async function installFrontendDeps(project) {
@@ -1087,6 +1626,10 @@ export function createRunner({
 
     if (run.compiling) throw new Error('正在执行热编译，请稍候')
 
+    if (isF9 && project.runMode === 'deploy' && run.container) {
+      throw new Error('外部容器部署式工程暂不支持热编译，请重新启动（启动时会自动同步模块并打包部署）')
+    }
+
     if (isF9) {
       const toolchain = resolveF9ToolchainOptions(project, {
         javaHome: javaHome || run.toolchainOverrides?.javaHome || '',
@@ -1164,6 +1707,23 @@ export function createRunner({
           if (exitCode !== 0) {
             throw new Error(`${step.label} ${isSyncMode ? '同步' : '编译'}失败（退出码 ${exitCode}）`)
           }
+        }
+
+        // 内嵌运行时依赖模块的类从本地仓库 jar 加载（JVM 读不到模块 target/classes）；
+        // 把模块编译产物的变更 class 同步到 war 工程 target/classes（WEB-INF/classes 优先于 lib jar，
+        // 且该目录被 rebel.xml 监控）后 JRebel 才会重载
+        try {
+          const syncedCount = await syncModuleClassesIntoWarOutput(
+            win32.join(project.directory, 'target', 'classes'),
+            project.maven?.relatedModules,
+          )
+          if (syncedCount > 0) {
+            const syncMsg = `已同步 ${syncedCount} 个模块 class 到 war 输出目录，等待 JRebel 重载`
+            append(run, `${logPrefix} ${syncMsg}`, false)
+            recordEvent(run, 'info', syncMsg)
+          }
+        } catch (error) {
+          append(run, `${logPrefix} 模块 class 同步失败：${message(error)}`, false)
         }
 
         const durationMs = Date.now() - startedAtMs
@@ -1316,6 +1876,168 @@ export function createRunner({
     return status(project.directory, true)
   }
 
+  function shanghaiDateString() {
+    return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
+  }
+
+  async function copyWebappCounted(srcDir, destDir) {
+    let count = 0
+    await mkdir(destDir, { recursive: true })
+    const entries = await readdir(srcDir, { withFileTypes: true })
+    for (const entry of entries) {
+      const src = win32.join(srcDir, entry.name)
+      const dest = win32.join(destDir, entry.name)
+      if (entry.isDirectory()) {
+        count += await copyWebappCounted(src, dest)
+      } else if (entry.isFile()) {
+        await copyFile(src, dest)
+        count++
+      }
+    }
+    return count
+  }
+
+  async function findNewestModuleJar(targetDir) {
+    const entries = await readdir(targetDir, { withFileTypes: true }).catch(() => [])
+    const jars = []
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.jar')) continue
+      if (/^original-/i.test(entry.name) || /-sources\.jar$|-javadoc\.jar$/i.test(entry.name)) continue
+      const path = win32.join(targetDir, entry.name)
+      const info = await stat(path).catch(() => null)
+      jars.push({ name: entry.name, path, mtimeMs: info?.mtimeMs ?? 0 })
+    }
+    return jars.sort((a, b) => b.mtimeMs - a.mtimeMs)[0] || null
+  }
+
+  /**
+   * 更新打包：对勾选的依赖模块执行 mvn install -DskipTests，把产物 jar 与
+   * 模块自带的 src/main/webapp 前台资源复制到「工作空间/_docs/更新文档/yyyy-MM-dd」。
+   * 可选复制勾选的工程配置文件（ztb.properties 等）到「输出目录/<war 工程名>/」，
+   * 按工程名建文件夹避免多个 war 的同名配置互相覆盖。war 工程本身不打包。
+   * 日志写入该 war 工程的运行日志。
+   */
+  async function updatePackage(project, { modules = [], folderPath = '', configs = [] } = {}) {
+    if (closed) throw new Error('插件正在关闭')
+    const picked = (Array.isArray(modules) ? modules : []).filter(mod => mod && mod.directory && mod.packaging !== 'pom')
+    const wantedConfigs = (Array.isArray(configs) ? configs : []).filter(id => typeof id === 'string' && id)
+    if (!picked.length && !wantedConfigs.length) throw new Error('请先勾选要打包的模块工程或配置文件')
+    const envSnap = await readEnvSnapshot()
+    const toolchain = resolveF9ToolchainOptions(project, {}, envSnap)
+    await verifyF9Toolchain(toolchain, { requireJrebel: false })
+
+    let run = runs.get(project.directory)
+    if (!run) {
+      run = {
+        target: 'backend',
+        framework: project.framework === 'f9' ? 'f9' : 'f10',
+        project,
+        cwd: project.directory,
+        port: project.port,
+        ports: [],
+        status: 'idle',
+        active: false,
+        logs: [],
+        debug: false,
+        debugPort: DEFAULT_DEBUG_PORT,
+        selectedProfile: '',
+        effectiveProfile: project.defaultProfile,
+        mainClass: project.mainClass || '',
+        jrebel: false,
+        syncModules: true,
+        hotloadReady: false,
+        hotloadCount: 0,
+        lastHotloadAt: null,
+        compiling: false,
+        compileState: null,
+      }
+      runs.set(project.directory, run)
+    } else {
+      run.project = project
+    }
+    if (run.compiling) throw new Error('正在执行热编译，请稍候')
+    run.compiling = true
+    const logPrefix = '[更新打包]'
+    append(run, `${logPrefix} 开始更新打包（${picked.length} 个模块${wantedConfigs.length ? `，${wantedConfigs.length} 个配置文件` : ''}），war 工程本身不打包。`)
+    try {
+      const env = buildMavenEnv({
+        javaHome: toolchain.javaHome,
+        mavenBin: toolchain.mavenBin,
+        jrebelJar: toolchain.jrebelJar,
+        jrebel: false,
+      })
+      for (const mod of picked) {
+        const label = mod.name || mod.artifactId || win32.basename(mod.directory)
+        append(run, `${logPrefix} 正在打包模块 ${label}（install -DskipTests）…`)
+        const exitCode = await runCompileStep(run, mod.directory, buildMavenArguments({
+          mavenBin: toolchain.mavenBin,
+          goals: ['install', '-DskipTests'],
+          settings: toolchain.mavenSettings,
+        }), label, env, logPrefix)
+        if (exitCode !== 0) {
+          throw new Error(`模块 ${label} 打包失败（退出码 ${exitCode}）`)
+        }
+      }
+
+      const baseDir = folderPath || project.groupPath || win32.dirname(project.directory)
+      const outputDir = win32.join(baseDir, '_docs', '更新文档', shanghaiDateString())
+      await mkdir(outputDir, { recursive: true })
+      const jars = []
+      let webappFiles = 0
+      const webappModules = []
+      for (const mod of picked) {
+        const jar = await findNewestModuleJar(win32.join(mod.directory, 'target'))
+        if (!jar) throw new Error(`模块 ${mod.name || mod.directory} 打包完成，但 target 目录未找到 jar 产物`)
+        const dest = win32.join(outputDir, jar.name)
+        await copyFile(jar.path, dest)
+        jars.push({ name: jar.name, path: dest })
+        const webappDir = win32.join(mod.directory, 'src', 'main', 'webapp')
+        const webappStat = await stat(webappDir).catch(() => null)
+        if (webappStat?.isDirectory()) {
+          webappFiles += await copyWebappCounted(webappDir, win32.join(outputDir, 'webapp'))
+          webappModules.push(mod.name || mod.artifactId || win32.basename(mod.directory))
+        }
+      }
+      // 可选：复制勾选的工程配置文件到 输出目录/<war 工程名>/（按工程名分文件夹避免重名覆盖）
+      const configFiles = []
+      const skippedConfigs = []
+      if (wantedConfigs.length) {
+        const warConfigDirName = project.name || win32.basename(project.directory)
+        const destConfigDir = win32.join(outputDir, warConfigDirName)
+        for (const configId of wantedConfigs) {
+          // 与配置编辑器同源（src/main/resources/<id>），兼容少数放在 config/ 子目录的工程
+          const candidates = [
+            win32.join(project.directory, 'src', 'main', 'resources', configId),
+            win32.join(project.directory, 'src', 'main', 'resources', 'config', configId),
+          ]
+          let found = null
+          for (const candidate of candidates) {
+            const info = await stat(candidate).catch(() => null)
+            if (info?.isFile()) { found = candidate; break }
+          }
+          if (!found) {
+            skippedConfigs.push(configId)
+            append(run, `${logPrefix} 未找到工程配置文件 ${configId}（${warConfigDirName}），已跳过。`)
+            continue
+          }
+          await mkdir(destConfigDir, { recursive: true })
+          const configDest = win32.join(destConfigDir, configId)
+          await copyFile(found, configDest)
+          configFiles.push({ name: configId, path: configDest })
+        }
+        if (configFiles.length) {
+          append(run, `${logPrefix} 已复制工程配置文件 ${configFiles.length} 个到 ${win32.join(outputDir, warConfigDirName)}`)
+        }
+      }
+      const summary = `更新打包完成（${jars.length} 个 jar${webappFiles ? `，前台资源 ${webappFiles} 个文件` : ''}${configFiles.length ? `，工程配置 ${configFiles.length} 个` : ''}）→ ${outputDir}`
+      recordEvent(run, 'ok', summary)
+      append(run, `${logPrefix} ${summary}`)
+      return { outputDir, jars, webappFiles, webappModules, configFiles, skippedConfigs }
+    } finally {
+      run.compiling = false
+    }
+  }
+
   async function terminateActiveHandle(handle) {
     if (!handle) return
     const signalled = await within(handle.signalForeground('SIGINT').then(() => true, () => false), stopGraceMs)
@@ -1357,6 +2079,15 @@ export function createRunner({
   function stop(directory) {
     const run = runs.get(directory)
     return stopKey(directory, run?.target || 'backend')
+  }
+
+  async function stopMain(directory, mainClass = '') {
+    // 指定主类：只停该 main 进程；不指定：停掉该工程全部 main 调试进程
+    if (mainClass) return stopKey(mainKey(directory, mainClass), 'backend')
+    const prefix = mainKey(directory) + '::'
+    const keys = [...runs.keys()].filter(key => key.startsWith(prefix) && runs.get(key)?.active)
+    for (const key of keys) await stopKey(key, 'backend')
+    return keys.length
   }
 
   function stopFrontend(directory) {
@@ -1415,6 +2146,9 @@ export function createRunner({
         directory: run.project.directory,
         framework: run.framework || run.project.framework || 'f10',
         target: run.target,
+        runMode: run.runMode || null,
+        mainRun: Boolean(run.mainRun),
+        mainClass: run.mainClass || '',
         name: run.project.name,
         displayName: run.project.displayName || run.project.name,
         status: run.status,
@@ -1439,8 +2173,12 @@ export function createRunner({
   return {
     status,
     statusFrontend,
+    listMainRuns,
     start,
+    startMain,
+    stopMain,
     startFrontend,
+    updatePackage,
     installFrontendDeps,
     stop,
     stopFrontend,

@@ -1,4 +1,6 @@
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import {
@@ -19,6 +21,7 @@ import {
   listSourceFiles,
   listSourceTree,
   readSourceFile,
+  writeSourceFile,
 } from './debugger.js'
 
 export const name = '@local/dsh-f10-runner'
@@ -26,6 +29,8 @@ export const inject = ['connection', 'sessions', 'subprocess', 'workspaceRegistr
 
 const API = '/api/f10-runner'
 const CACHE_TTL_MS = 30_000
+// 服务端插件版本：随 /state 下发，客户端面板侧栏显示，便于确认运行中的 server 代码版本
+const PLUGIN_VERSION = createRequire(import.meta.url)('./package.json').version
 
 function json(body, status = 200) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
@@ -146,6 +151,9 @@ export function apply(ctx, options = {}) {
           }
         }
       } else if (p.framework === 'f9') {
+        if (p.runMode === 'deploy' && !res.f9?.external?.containerHome?.value) {
+          pushMissing('f9.external.containerHome', 'F9 部署容器目录（Tomcat / TongWeb）', res.f9?.external?.containerHome?.message || '未配置外部容器目录', appLabel)
+        }
         if (!p.maven?.toolchain?.javaHome) {
           pushMissing('f9.javaHome', 'F9 JDK 8', res.f9?.javaHome?.message || '未探测到 JDK 8 目录', appLabel)
         }
@@ -333,7 +341,12 @@ export function apply(ctx, options = {}) {
 
   async function resolveScopedProjects(session, workspace, forceRefresh = false) {
     if (typeof session === 'string' && session) {
-      const cwd = ctx.sessions.get(session)?.header?.cwd
+      // 会话刚创建/首次挂载面板时 header 可能尚未注册：短暂等待重试，避免首屏误报"无工作目录"
+      let cwd = ctx.sessions.get(session)?.header?.cwd
+      for (let attempt = 0; !cwd && attempt < 5; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 120))
+        cwd = ctx.sessions.get(session)?.header?.cwd
+      }
       if (!cwd) return { error: '打开一个有本地工作目录的 DSH 会话。', status: 404 }
       const rawProjects = await getWorkspaceProjects(cwd, forceRefresh)
       const annotated = annotateGroupMetadata(
@@ -420,8 +433,10 @@ export function apply(ctx, options = {}) {
   async function findProjectInScope(session, workspace, projectDir) {
     const scope = await resolveScopedProjects(session, workspace, false)
     if (scope.error) return { error: scope.error, status: scope.status }
+    // 先精确匹配，再按归一化路径（大小写/斜杠）兜底匹配
     const project = scope.projects.find(item => item.directory === projectDir)
-    if (!project) return { error: '工作区中未找到这个工程', status: 404 }
+      || scope.projects.find(item => normDirKey(item.directory) === normDirKey(projectDir))
+    if (!project) return { error: '工作区中未找到这个工程：' + projectDir, status: 404 }
     return { project }
   }
 
@@ -484,6 +499,7 @@ export function apply(ctx, options = {}) {
     const selected = scope.projects.find(project => project.directory === requested) ?? scope.projects[0]
     const selectedIsFe = selected?.framework === 'frontend'
     return json({
+      version: PLUGIN_VERSION,
       workspaces: scope.workspaces,
       folders: scope.folders,
       hiddenFolders: scope.hiddenFolders,
@@ -491,11 +507,13 @@ export function apply(ctx, options = {}) {
       projects: scope.projects.map(project => ({
         ...project,
         runtime: runner.status(project.directory),
+        mainRuns: runner.listMainRuns(project.directory),
         frontendRuntime: project.framework !== 'frontend' && project.frontend
           ? runner.statusFrontend(project.directory) : null,
       })),
       selected: selected?.directory ?? null,
       runtime: selected ? runner.status(selected.directory, true) : null,
+      mainRuns: selected && !selectedIsFe ? runner.listMainRuns(selected.directory, true) : [],
       debugSummary: selected && !selectedIsFe ? debuggerManager.summary(selected.directory) : null,
       frontendRuntime: selected && !selectedIsFe && selected.frontend
         ? runner.statusFrontend(selected.directory, true) : null,
@@ -527,12 +545,76 @@ export function apply(ctx, options = {}) {
           await runner.stop(item.directory)
           stoppedCount++
         }
+        if (item.framework !== 'frontend' && runner.statusMain(item.directory).active) {
+          // 文件夹全停时同样停掉独立的 main 调试进程
+          await runner.stopMain(item.directory)
+          stoppedCount++
+        }
         if (item.framework !== 'frontend' && item.frontend && runner.statusFrontend(item.directory).active) {
           await runner.stopFrontend(item.directory)
           stoppedCount++
         }
       }
       return json({ stoppedCount })
+    }
+
+    if (body?.action === 'open-folder') {
+      // 在系统资源管理器中打开本地目录（如更新打包输出的日期目录）；目录级操作，无需选中工程
+      const dirPath = typeof body.path === 'string' && body.path.trim() ? body.path.trim() : ''
+      if (!dirPath) return json({ error: '请提供要打开的目录路径' }, 400)
+      const target = await stat(dirPath).catch(() => null)
+      if (!target?.isDirectory()) return json({ error: '目录不存在：' + dirPath }, 404)
+      const command = process.platform === 'win32'
+        ? 'explorer.exe'
+        : process.platform === 'darwin' ? 'open' : 'xdg-open'
+      spawn(command, [dirPath], { detached: true, stdio: 'ignore' }).unref()
+      return json({ opened: dirPath })
+    }
+
+    if (body?.action === 'update-package') {
+      // 更新打包：文件夹级操作，不依赖单一选中工程，必须在前置工程解析之前处理
+      // （否则 findProjectInScope(undefined) 直接返回"未找到工程：undefined"）；
+      // 只打包勾选的依赖模块（install），war 工程本身不打包；
+      // 产物 jar 与模块自带的前台资源复制到工作空间/_docs/更新文档/yyyy-MM-dd
+      const items = Array.isArray(body.items) ? body.items : []
+      if (!items.length) return json({ error: '请勾选要打包的模块工程' }, 400)
+      const folderPath = typeof body.folderPath === 'string' && body.folderPath.trim() ? body.folderPath.trim() : ''
+      const results = []
+      for (const item of items) {
+        const hasModules = Array.isArray(item.modules) && item.modules.length > 0
+        const hasConfigs = Array.isArray(item.configs) && item.configs.length > 0
+        if (!hasModules && !hasConfigs) continue
+        const found = await findProjectInScope(body?.session, body?.workspace, item.directory)
+        let project = found.project
+        if (!project && item.name) {
+          // directory 缺失或未登记时，按工程名称在工作区内兜底匹配
+          const scope = await resolveScopedProjects(body?.session, body?.workspace, false)
+          if (!scope.error) {
+            const nameKey = String(item.name).trim().toLowerCase()
+            project = scope.projects.find(p => String(p.name || '').trim().toLowerCase() === nameKey) || null
+          }
+        }
+        if (!project) {
+          // 工作区/会话扫描可能不含手动添加的工程：直接使用列表传入的工程信息兜底
+          if (!item.directory) continue
+          project = {
+            framework: 'f9',
+            directory: item.directory,
+            name: item.name || basename(item.directory),
+            maven: {},
+          }
+        }
+        results.push({
+          project: project.name,
+          ...(await runner.updatePackage(project, {
+            modules: item.modules,
+            folderPath,
+            configs: (Array.isArray(item.configs) ? item.configs : []).filter(c => typeof c === 'string' && c),
+          })),
+        })
+      }
+      if (!results.length) return json({ error: '没有可打包的模块工程' }, 400)
+      return json({ results })
     }
 
     const found = await findProjectInScope(body?.session, body?.workspace, body?.project)
@@ -578,6 +660,28 @@ export function apply(ctx, options = {}) {
       } else {
         return json({ error: '不支持的前端操作' }, 400)
       }
+    } else if (body.action === 'run-main') {
+      if (typeof body.mainClass !== 'string' || !/^[\w.$]+$/.test(body.mainClass.trim())) {
+        return json({ error: '请提供合法的主类全名（如 com.epoint.xxx.JingJiaTestTool）' }, 400)
+      }
+      await runner.startMain(project, {
+        mainClass: body.mainClass.trim(),
+        debug: body.debug !== false,
+        debugSuspend: body.debugSuspend,
+        jrebel: body.jrebel !== false,
+        syncModules: body.syncModules,
+        javaHome: body.javaHome,
+        mavenBin: body.mavenBin,
+        mavenSettings: body.mavenSettings,
+        jrebelJar: body.jrebelJar,
+        workingDir: body.workingDir,
+        programArgs: body.programArgs,
+      })
+    } else if (body.action === 'stop-main') {
+      // main 调试进程独立启停：指定 mainClass 只停该类，不指定则停全部 main 进程；不影响 war 工程
+      const mainClass = typeof body.mainClass === 'string' ? body.mainClass.trim() : ''
+      await debuggerManager.detach(project.directory)
+      await runner.stopMain(project.directory, mainClass)
     } else if (body.action === 'start' || body.action === 'debug') {
       if (typeof body.profile !== 'string') return json({ error: '依赖配置无效' }, 400)
       const wantDebug = body.action === 'debug' || Boolean(body.debug)
@@ -594,6 +698,10 @@ export function apply(ctx, options = {}) {
         mavenBin: body.mavenBin,
         mavenSettings: body.mavenSettings,
         jrebelJar: body.jrebelJar,
+        containerType: body.containerType,
+        containerHome: body.containerHome,
+        startScript: body.startScript,
+        deployDir: body.deployDir,
       })
     } else if (body.action === 'stop') {
       await debuggerManager.detach(project.directory)
@@ -605,7 +713,7 @@ export function apply(ctx, options = {}) {
       if (typeof body.debugPort === 'number' && Number.isFinite(body.debugPort)) overrides.debugPort = body.debugPort
       if (typeof body.jrebel === 'boolean') overrides.jrebel = body.jrebel
       if (typeof body.syncModules === 'boolean') overrides.syncModules = body.syncModules
-      for (const key of ['gradleLauncher', 'javaHome', 'mavenBin', 'mavenSettings', 'jrebelJar']) {
+      for (const key of ['gradleLauncher', 'javaHome', 'mavenBin', 'mavenSettings', 'jrebelJar', 'containerType', 'containerHome', 'startScript', 'deployDir']) {
         if (typeof body[key] === 'string' && body[key]) overrides[key] = body[key]
       }
       await debuggerManager.detach(project.directory)
@@ -944,6 +1052,10 @@ export function apply(ctx, options = {}) {
     if (body?.action === 'eval') {
       const res = await debuggerManager.evalExpr(project.directory, body.expr)
       return json({ expr: res.expr, result: res.result, debug: res.state })
+    }
+    if (body?.action === 'save-source') {
+      const saved = await writeSourceFile(project, body.moduleName || '', body.relativePath, body.content)
+      return json({ saved, debug: debuggerManager.state(project.directory) })
     }
     if (body?.action === 'thread-dump') {
       const res = await debuggerManager.threadDump(project, {

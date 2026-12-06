@@ -144,3 +144,38 @@ test('extractJavaHomeFromLauncher resolves %~dp0 and settingsStore persists manu
   assert.equal(afterReset.settings.f10.gradleLauncher, '')
   assert.equal(afterReset.effective.defaults.debugPort, 5005)
 })
+
+test('detects external container homes from env and persists manual f9.external settings', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-settings-ext-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const tomcatHome = join(root, 'apache-tomcat-8.5.81')
+  await mkdir(join(tomcatHome, 'bin'), { recursive: true })
+  await mkdir(join(tomcatHome, 'conf'), { recursive: true })
+  await writeFile(join(tomcatHome, 'bin', 'catalina.bat'), '@echo off\r\n')
+  await writeFile(join(tomcatHome, 'conf', 'server.xml'),
+    '<Server><Service><Connector port="9090" protocol="HTTP/1.1"/><Connector port="8009" protocol="AJP/1.3"/></Service></Server>')
+
+  const detected = await detectMachineEnvironment({ env: { CATALINA_HOME: tomcatHome }, forceRefresh: true })
+  assert.equal(detected.f9.external.containerType, 'tomcat')
+  assert.equal(detected.f9.external.containerHome, tomcatHome)
+
+  const fromTongweb = await detectMachineEnvironment({ env: { TONGWEB_HOME: tomcatHome }, forceRefresh: true })
+  assert.equal(fromTongweb.f9.external.containerType, 'tongweb')
+  assert.equal(fromTongweb.f9.external.containerHome, tomcatHome)
+
+  // 非法容器类型在保存校验时被拒绝
+  await assert.rejects(
+    validateSettingsBeforeSave({ f9: { external: { containerType: 'weblogic', containerHome: tomcatHome } } }),
+    /容器类型只支持 tomcat 或 tongweb/,
+  )
+
+  // 手动保存合法配置并原样读回
+  const store = createSettingsStore({ filePath: join(root, 'settings.json'), env: {} })
+  await store.save({ f9: { external: { containerType: 'tomcat', containerHome: tomcatHome } } })
+  const view = await store.inspect({ forceRefresh: true })
+  assert.equal(view.settings.f9.external.containerType, 'tomcat')
+  assert.equal(view.settings.f9.external.containerHome, tomcatHome)
+  assert.equal(view.resolved.f9.external.containerHome.status, 'manual')
+  assert.equal(view.effective.f9.external.containerHome, tomcatHome)
+  assert.equal(view.effective.f9.external.containerType, 'tomcat')
+})

@@ -60,6 +60,9 @@ window.__ModuleLoader__.load({
 
     const css = [
       '.f10-panel{--f10-ink:var(--dsw-alias-label-primary,#1f2329);--f10-faint:var(--dsw-alias-label-secondary,#646a73);--f10-muted:var(--dsw-alias-label-tertiary,var(--f10-faint));--f10-surface:var(--dsw-alias-bg-layer-1,#ffffff);--f10-raised:var(--dsw-alias-bg-layer-2,#f5f7fa);--f10-hover-bg:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,var(--f10-ink) 6%,transparent));--f10-line:var(--dsw-alias-border-l1,color-mix(in srgb,var(--f10-ink) 12%,transparent));--f10-line-strong:var(--dsw-alias-border-l2,color-mix(in srgb,var(--f10-ink) 22%,transparent));--f10-accent:#0e8388;--f10-accent-hover:#0a6c70;--f10-accent-ink:#ffffff;--f10-accent-soft:color-mix(in srgb,var(--f10-accent) 11%,transparent);--f10-ok:var(--dsw-alias-state-success-primary,#15804d);--f10-ok-hover:color-mix(in srgb,var(--f10-ok) 88%,#000000);--f10-ok-ink:#ffffff;--f10-warn:var(--dsw-alias-state-warning-primary,var(--dsw-alias-state-warn-primary,#b25e09));--f10-bad:var(--dsw-alias-state-error-primary,var(--dsw-alias-state-danger-primary,#c93b3b));--f10-info:var(--dsw-alias-state-business-primary,#1e5ec8);--f10-code-bg:color-mix(in srgb,var(--f10-raised) 55%,var(--f10-surface));--f10-code-ink:var(--f10-ink);--f10-code-line:var(--f10-line);--f10-code-gutter-bg:color-mix(in srgb,var(--f10-raised) 88%,var(--f10-surface));--f10-code-gutter-hover:color-mix(in srgb,var(--f10-ink) 7%,var(--f10-code-bg));--f10-code-gutter-paused:color-mix(in srgb,var(--f10-warn) 22%,var(--f10-code-bg));--f10-code-gutter-ink:var(--f10-muted);--f10-log-err:color-mix(in srgb,var(--f10-bad) 85%,var(--f10-ink));--f10-log-wrn:color-mix(in srgb,var(--f10-warn) 82%,var(--f10-ink));--f10-log-acc:var(--f10-accent);--f10-j-kw:#7c3aed;--f10-j-ann:#9a6700;--f10-j-str:#116329;--f10-j-com:#6e7781;--f10-j-num:#bc4c00;--f10-scroll-thumb:color-mix(in srgb,var(--f10-ink) 20%,transparent);--f10-scroll-thumb-hover:color-mix(in srgb,var(--f10-ink) 32%,transparent);--f10-backdrop:rgba(15,23,42,.34);--f10-shadow:0 8px 24px rgba(15,23,42,.12);--f10-shadow-lg:0 16px 40px rgba(15,23,42,.18);color-scheme:light;position:relative;display:flex;flex-direction:column;box-sizing:border-box;width:100%;height:100%;min-height:0;overflow:hidden;color:var(--f10-ink);background:var(--f10-surface);font:13px/1.45 "Segoe UI","Microsoft YaHei",sans-serif}',
+      '.f10-panel--embedded{height:100%;max-height:min(82vh,980px);min-height:0}',
+      '.f10-panel--embedded .f10-modal-backdrop{align-items:stretch;padding:12px}',
+      '.f10-panel--embedded .f10-modal{height:100%;max-height:none;max-width:760px}',
       '.f10-panel[data-theme=dark]{--f10-ink:var(--dsw-alias-label-primary,#e6edf3);--f10-faint:var(--dsw-alias-label-secondary,#919dab);--f10-muted:var(--dsw-alias-label-tertiary,#6e7b88);--f10-surface:var(--dsw-alias-bg-layer-1,#161b22);--f10-raised:var(--dsw-alias-bg-layer-2,#1f252e);--f10-hover-bg:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,var(--f10-ink) 6%,transparent));--f10-line:var(--dsw-alias-border-l1,color-mix(in srgb,var(--f10-ink) 12%,transparent));--f10-line-strong:var(--dsw-alias-border-l2,color-mix(in srgb,var(--f10-ink) 22%,transparent));--f10-accent:#37b6bb;--f10-accent-hover:#4acace;--f10-accent-ink:#06282b;--f10-ok:var(--dsw-alias-state-success-primary,#48c68f);--f10-ok-hover:color-mix(in srgb,var(--f10-ok) 85%,#ffffff);--f10-ok-ink:#06281b;--f10-warn:var(--dsw-alias-state-warning-primary,var(--dsw-alias-state-warn-primary,#e2ac57));--f10-bad:var(--dsw-alias-state-error-primary,var(--dsw-alias-state-danger-primary,#ef7070));--f10-info:var(--dsw-alias-state-business-primary,#7cb7ff);--f10-code-bg:color-mix(in srgb,#000000 28%,var(--f10-surface));--f10-code-ink:color-mix(in srgb,var(--f10-ink) 92%,#c9d8e4);--f10-code-line:var(--f10-line);--f10-code-gutter-bg:color-mix(in srgb,#000000 28%,var(--f10-surface));--f10-code-gutter-hover:color-mix(in srgb,var(--f10-ink) 7%,var(--f10-code-bg));--f10-code-gutter-paused:color-mix(in srgb,var(--f10-warn) 22%,var(--f10-code-bg));--f10-code-gutter-ink:var(--f10-muted);--f10-log-err:#ff9e96;--f10-log-wrn:#f4cc86;--f10-log-acc:#7fd2d6;--f10-j-kw:#c792ea;--f10-j-ann:#e2ac57;--f10-j-str:#8bd696;--f10-j-com:#738d9b;--f10-j-num:#f78c6c;--f10-scroll-thumb:color-mix(in srgb,var(--f10-ink) 22%,transparent);--f10-scroll-thumb-hover:color-mix(in srgb,var(--f10-ink) 36%,transparent);--f10-backdrop:rgba(0,0,0,.56);--f10-shadow:0 8px 24px rgba(0,0,0,.38);--f10-shadow-lg:0 14px 38px rgba(0,0,0,.48);color-scheme:dark}',
       '.f10-panel *{box-sizing:border-box}',
       '.f10-panel :is(input,textarea)::placeholder{color:var(--f10-muted);opacity:.9}',
@@ -116,8 +119,9 @@ window.__ModuleLoader__.load({
       '.f10-item-name{font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}',
       '.f10-item-right{display:inline-flex;align-items:center;gap:4px;flex:none}',
       '.f10-item-port{font:11px Consolas,monospace;color:var(--f10-faint)}',
-      '.f10-item-sub{display:flex;align-items:center;gap:6px;padding-left:12px;font-size:11px;color:var(--f10-faint);min-width:0}',
+      '.f10-item-sub{display:flex;align-items:center;gap:6px;row-gap:2px;flex-wrap:wrap;padding-left:12px;font-size:11px;color:var(--f10-faint);min-width:0}',
       '.f10-item-state{flex:none;font-weight:600}',
+      '.f10-main-sub-row{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0;flex:0 0 100%}',
       '.f10-item-state--bad{color:var(--f10-bad)}',
       '.f10-item-state--warn{color:var(--f10-warn)}',
       '.f10-item-state--accent{color:var(--f10-accent)}',
@@ -161,6 +165,14 @@ window.__ModuleLoader__.load({
       '.f10-btn--success{background:var(--f10-ok);border-color:var(--f10-ok);color:var(--f10-ok-ink)}',
       '.f10-btn--success:hover:not(:disabled){background:var(--f10-ok-hover);border-color:var(--f10-ok-hover);color:var(--f10-ok-ink)}',
       '.f10-btn--danger{color:var(--f10-bad)}',
+      '.f10-main-dd{position:relative;display:inline-flex}',
+      '.f10-main-dd-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:40;min-width:340px;background:var(--f10-raised);border:1px solid var(--f10-line);border-radius:8px;box-shadow:0 8px 24px color-mix(in srgb,var(--f10-ink) 22%,transparent);padding:4px;display:flex;flex-direction:column;gap:2px}',
+      '.f10-main-dd-row{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px}',
+      '.f10-main-dd-row:hover{background:var(--f10-hover-bg)}',
+      '.f10-main-dd-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px Consolas,"Microsoft YaHei",monospace}',
+      '.f10-main-dd-port{font:11px Consolas,monospace;color:var(--f10-faint);flex:none}',
+      '.f10-main-jump{cursor:pointer}',
+      '.f10-main-jump:hover{text-decoration:underline}',
       '.f10-btn--danger:hover:not(:disabled){border-color:var(--f10-bad);background:color-mix(in srgb,var(--f10-bad) 12%,transparent)}',
       '.f10-btn--sm{min-height:25px;padding:2px 8px;font-size:11.5px}',
       '.f10-subbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}',
@@ -194,7 +206,7 @@ window.__ModuleLoader__.load({
       '.f10-toggle{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--f10-faint);white-space:nowrap;cursor:pointer}',
       '.f10-toggle input{accent-color:var(--f10-accent);width:13px;height:13px;margin:0}',
       '.f10-count{font:11.5px Consolas,monospace;color:var(--f10-faint);margin-left:auto}',
-      '.f10-console{flex:1 1 auto;min-height:180px;overflow:auto;border:1px solid var(--f10-code-line);border-radius:8px;background:var(--f10-code-bg);color:var(--f10-code-ink);padding:10px 12px;font:12px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei",monospace;white-space:pre-wrap;overflow-wrap:anywhere}',
+      '.f10-console{flex:1 1 auto;min-height:180px;overflow:auto;border:1px solid var(--f10-code-line);border-radius:8px;background:var(--f10-code-bg);color:var(--f10-code-ink);padding:10px 12px;font:12px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei",monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;white-space:pre-wrap;overflow-wrap:anywhere}',
       '.f10-console::-webkit-scrollbar,.f10-list::-webkit-scrollbar,.f10-body--scroll::-webkit-scrollbar,.f10-events-list::-webkit-scrollbar{width:8px;height:8px}',
       '.f10-console::-webkit-scrollbar-thumb,.f10-list::-webkit-scrollbar-thumb,.f10-body--scroll::-webkit-scrollbar-thumb,.f10-events-list::-webkit-scrollbar-thumb{background:var(--f10-scroll-thumb);border-radius:4px}',
       '.f10-console::-webkit-scrollbar-thumb:hover,.f10-list::-webkit-scrollbar-thumb:hover,.f10-body--scroll::-webkit-scrollbar-thumb:hover,.f10-events-list::-webkit-scrollbar-thumb:hover{background:var(--f10-scroll-thumb-hover)}',
@@ -215,7 +227,7 @@ window.__ModuleLoader__.load({
       '.f10-field-label{font-size:11.5px;color:var(--f10-faint);display:flex;align-items:center;justify-content:space-between;gap:6px}',
       '.f10-input-group{display:flex;gap:6px;align-items:center}',
       '.f10-input-group input{flex:1 1 auto;min-width:0}',
-      '.f10-editor{flex:1 1 auto;min-height:260px;width:100%;resize:none;border:1px solid var(--f10-code-line);border-radius:8px;background:var(--f10-code-bg);color:var(--f10-code-ink);padding:12px;font:12px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei",monospace;tab-size:4}',
+      '.f10-editor{flex:1 1 auto;min-height:260px;width:100%;resize:none;border:1px solid var(--f10-code-line);border-radius:8px;background:var(--f10-code-bg);color:var(--f10-code-ink);padding:12px;font:12px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei",monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;tab-size:4}',
       '.f10-empty-panel{margin:auto;max-width:480px;border:1px solid var(--f10-line);border-radius:10px;background:var(--f10-raised);padding:18px;display:flex;flex-direction:column;gap:10px}',
       '.f10-ov-card{border:1px solid var(--f10-line);border-radius:8px;background:var(--f10-raised);padding:11px 13px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;transition:border-color .15s}',
       '.f10-ov-card:hover{border-color:color-mix(in srgb,var(--f10-accent) 48%,transparent)}',
@@ -273,13 +285,27 @@ window.__ModuleLoader__.load({
       '.f10-dbg-tree-cnt{font:10.5px Consolas,monospace;color:var(--f10-faint);flex:none}',
       '.f10-dbg-tree-c{width:14px;height:14px;border-radius:50%;display:inline-grid;place-items:center;font:700 9.5px Consolas,monospace;background:color-mix(in srgb,var(--f10-info) 15%,transparent);color:var(--f10-info);border:1px solid color-mix(in srgb,var(--f10-info) 35%,transparent);flex:none}',
       '.f10-dbg-tree-bp{width:6px;height:6px;border-radius:50%;background:var(--f10-bad);flex:none}',
-      '.f10-dbg-code{flex:1 1 auto;min-height:0;overflow:auto;background:var(--f10-code-bg);color:var(--f10-code-ink);font:12.5px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei",monospace;padding:6px 0}',
-      '.f10-dbg-line{display:flex;align-items:stretch;min-height:20px;padding:0 12px 0 0;cursor:pointer;border-left:3px solid transparent;min-width:max-content}',
+      '.f10-dbg-code{flex:1 1 auto;min-height:0;overflow:auto;background:var(--f10-code-bg);color:var(--f10-code-ink);font:12.5px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei",monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;padding:6px 0}',
+      '.f10-dbg-line{display:flex;align-items:stretch;min-height:20px;padding:0 12px 0 0;border-left:3px solid transparent;min-width:max-content}',
       '.f10-dbg-line:hover{background:color-mix(in srgb,var(--f10-accent) 8%,transparent)}',
       '.f10-dbg-line--bp{background:color-mix(in srgb,var(--f10-bad) 11%,transparent)}',
       '.f10-dbg-line--paused{background:color-mix(in srgb,var(--f10-warn) 18%,transparent);border-left-color:var(--f10-warn)}',
       '.f10-dbg-line--find{background:color-mix(in srgb,var(--f10-accent) 13%,transparent)}',
-      '.f10-dbg-gutter{width:54px;flex:none;display:inline-flex;align-items:center;justify-content:flex-end;gap:5px;padding-right:8px;color:var(--f10-code-gutter-ink);user-select:none;border-right:1px solid var(--f10-code-line);position:sticky;left:0;background:var(--f10-code-gutter-bg)}',
+      '.f10-dbg-gutter{width:54px;flex:none;display:inline-flex;align-items:center;justify-content:flex-end;gap:5px;padding-right:8px;color:var(--f10-code-gutter-ink);user-select:none;cursor:pointer;border-right:1px solid var(--f10-code-line);position:sticky;left:0;background:var(--f10-code-gutter-bg)}',
+      '.f10-dbg-gutter:hover{background:var(--f10-code-gutter-hover);color:var(--f10-ink)}',
+      '.f10-dbg-code--edit{display:flex;flex-direction:row;align-items:stretch;padding:0;overflow:hidden}',
+'.f10-dbg-gutter-col{width:54px;flex:none;overflow:hidden;position:relative;background:var(--f10-code-gutter-bg);border-right:1px solid var(--f10-code-line)}',
+'.f10-dbg-gutter-inner{position:absolute;top:0;left:0;right:0;will-change:transform}',
+'.f10-dbg-gutter-row{height:20px;display:flex;align-items:center;justify-content:flex-end;gap:4px;padding-right:8px;color:var(--f10-code-gutter-ink);font:12.5px/20px "Cascadia Code",Consolas,"Microsoft YaHei",monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;cursor:pointer;user-select:none;flex:none}',
+'.f10-dbg-gutter-row:hover{background:var(--f10-code-gutter-hover);color:var(--f10-ink)}',
+'.f10-dbg-gutter-row--bp .f10-dbg-bp-dot{background:var(--f10-bad);box-shadow:0 0 0 2px color-mix(in srgb,var(--f10-bad) 25%,transparent)}',
+'.f10-dbg-gutter-row--paused{color:var(--f10-log-wrn);font-weight:700}',
+'.f10-dbg-code-main{flex:1 1 auto;position:relative;min-width:0;overflow:hidden}',
+'.f10-dbg-highlight{position:absolute;top:0;left:0;min-width:100%;will-change:transform}',
+'.f10-dbg-code--edit .f10-dbg-line{border-left:0;padding-right:14px}',
+'.f10-dbg-code--edit .f10-dbg-line:hover{background:transparent}',
+'.f10-dbg-edit{position:absolute;top:0;left:0;width:100%;height:100%;margin:0;resize:none;border:0;outline:none;background:transparent;color:transparent;caret-color:var(--f10-code-ink);font:12.5px/20px "Cascadia Code",Consolas,"Microsoft YaHei",monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;padding:0 14px 0 12px;white-space:pre;tab-size:4;overflow:auto;z-index:2}',
+'.f10-dbg-edit::selection{background:color-mix(in srgb,var(--f10-accent) 32%,transparent)}',
       '.f10-dbg-line:hover .f10-dbg-gutter{background:var(--f10-code-gutter-hover)}',
       '.f10-dbg-line--paused .f10-dbg-gutter{background:var(--f10-code-gutter-paused);color:var(--f10-log-wrn);font-weight:700}',
       '.f10-dbg-bp-dot{width:8px;height:8px;border-radius:50%;background:transparent;flex:none}',
@@ -436,13 +462,13 @@ window.__ModuleLoader__.load({
       const defaults = prefs.f9Defaults || {}
       const proj = (projectDir && prefs.projectPrefs?.[projectDir]) || {}
       const jrebelJar = proj.jrebelJar ?? defaults.jrebelJar ?? ''
-      const effectiveJrebelJar = jrebelJar || targetProject?.maven?.toolchain?.jrebelJar || ''
       const hasAnyRebelXml = Boolean(
         targetProject?.maven?.hasRebelXml || targetProject?.maven?.relatedModules?.some(m => m.hasRebelXml),
       )
       return {
         syncModules: proj.syncModules !== undefined ? Boolean(proj.syncModules) : true,
-        jrebel: proj.jrebel !== undefined ? Boolean(proj.jrebel) : Boolean(effectiveJrebelJar && hasAnyRebelXml),
+        // 默认勾选 JRebel 热加载：rebel.xml 已生成即默认开启（未保存偏好时）；Agent 路径缺失会在启动时明确提示
+        jrebel: proj.jrebel !== undefined ? Boolean(proj.jrebel) : Boolean(hasAnyRebelXml),
         javaHome: proj.javaHome ?? defaults.javaHome ?? '',
         mavenBin: proj.mavenBin ?? defaults.mavenBin ?? '',
         mavenSettings: proj.mavenSettings ?? defaults.mavenSettings ?? '',
@@ -603,8 +629,10 @@ window.__ModuleLoader__.load({
       const [viewMode, setViewMode] = useState(initialPrefs.viewMode || 'folder')
       const [selectedFolder, setSelectedFolder] = useState(initialPrefs.selectedFolder || '')
       const [selected, setSelected] = useState(initialPrefs.selected || '')
-      const [expandedMap, setExpandedMap] = useState({})
-      const [listFilter, setListFilter] = useState('all')
+      const savedUi = initialPrefs.ui || {}
+      const [expandedMap, setExpandedMap] = useState(savedUi.expandedMap || {})
+      // null = 用户未手动选择筛选；此时若存在运行中的项目，面板默认切到「运行中」
+      const [listFilter, setListFilter] = useState(savedUi.listFilter ?? null)
       const [listSearch, setListSearch] = useState('')
       const [mobileListOpen, setMobileListOpen] = useState(false)
       const [activeTab, setActiveTab] = useState('logs')
@@ -614,8 +642,8 @@ window.__ModuleLoader__.load({
       const [connectionError, setConnectionError] = useState('')
       const [actionError, setActionError] = useState('')
       const [search, setSearch] = useState('')
-      const [errorsOnly, setErrorsOnly] = useState(false)
-      const [follow, setFollow] = useState(true)
+      const [errorsOnly, setErrorsOnly] = useState(Boolean(savedUi.errorsOnly))
+      const [follow, setFollow] = useState(savedUi.follow === undefined ? true : Boolean(savedUi.follow))
 
       const [configProject, setConfigProject] = useState('')
       const [configData, setConfigData] = useState(null)
@@ -651,7 +679,9 @@ window.__ModuleLoader__.load({
       const [debugState, setDebugState] = useState(null)
       const [debugBusy, setDebugBusy] = useState(false)
       const [debugError, setDebugError] = useState('')
-      const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+      const [sidebarCollapsed, setSidebarCollapsed] = useState(Boolean(savedUi.sidebarCollapsed))
+      // 头部「main 调试中」下拉框展开状态
+      const [mainDdOpen, setMainDdOpen] = useState(false)
       const [sourceQuery, setSourceQuery] = useState('')
       const [sourceFiles, setSourceFiles] = useState({ files: [], truncated: false, rootCount: 0 })
       const [sourceTree, setSourceTree] = useState({ rootCount: 0, modules: [], packagesByModule: {}, legacyFallback: false })
@@ -660,6 +690,27 @@ window.__ModuleLoader__.load({
       const [sourceFilesProject, setSourceFilesProject] = useState('')
       const [sourceListLoading, setSourceListLoading] = useState(false)
       const [openSource, setOpenSource] = useState(null)
+      const [srcDraft, setSrcDraft] = useState('')
+      const [srcOriginal, setSrcOriginal] = useState('')
+      const [srcSaving, setSrcSaving] = useState(false)
+      const [srcScroll, setSrcScroll] = useState({ top: 0, left: 0 })
+      const editAreaRef = useRef(null)
+      // 记录界面状态当前归属的工程目录：切换工程时重置并恢复该工程的上次界面
+      const uiProjectRef = useRef('')
+      // 已为「恢复展开状态」加载过包列表的模块，避免重复请求
+      const restoredPkgModsRef = useRef(new Set())
+      // 上一次持久化界面状态所属的工程；刚切换工程的那次渲染跳过写入，避免把旧工程状态写到新工程名下
+      const persistProjectRef = useRef('')
+      // 打开源码文件的持久化快照：恢复窗口期（openSource 尚未重新拉取完成）防止被写成 null 而丢失
+      const openFileRef = useRef(null)
+      // 用户点击 main 类名主动跳转时置位：「进入断点调试」恢复 effect 跳过一次，
+      // 避免恢复的旧文件覆盖正在打开的目标文件
+      const suppressRestoreOpenRef = useRef('')
+      // 待在源码树中定位（reveal）的文件 id；打开/恢复文件时设置，定位成功或不可定位时清除
+      const pendingRevealRef = useRef('')
+      const dbgTreeRef = useRef(null)
+      const srcDraftLines = useMemo(() => srcDraft.split('\n'), [srcDraft])
+      const srcDirty = srcDraft !== srcOriginal
       const [sourceLoading, setSourceLoading] = useState(false)
       const [codeSearchOpen, setCodeSearchOpen] = useState(false)
       const [codeSearchQuery, setCodeSearchQuery] = useState('')
@@ -690,6 +741,8 @@ window.__ModuleLoader__.load({
       const envBodyRef = useRef(null)
       const lastPausedKeyRef = useRef('')
       const forceRefreshRef = useRef(false)
+      // 连续 /state 失败计数：前 3 次失败视为会话/服务未就绪，不显示错误卡片
+      const stateFailRef = useRef(0)
       const toastTimerRef = useRef(null)
 
       useEffect(() => {
@@ -729,10 +782,15 @@ window.__ModuleLoader__.load({
             const view = await json('/state?' + query, { signal: controller.signal })
             if (!controller.signal.aborted) {
               setData({ ...view, loadedWorkspace: workspace })
+              stateFailRef.current = 0
               setConnectionError('')
             }
           } catch (error) {
-            if (!controller.signal.aborted) setConnectionError(error.message)
+            // 首次挂载时会话可能尚未就绪，前几次失败保持「正在扫描」提示，连续多次失败才报错
+            if (!controller.signal.aborted) {
+              stateFailRef.current += 1
+              if (stateFailRef.current >= 4) setConnectionError(error.message)
+            }
           } finally {
             if (!controller.signal.aborted) timer = setTimeout(getState, 1100)
           }
@@ -784,7 +842,7 @@ window.__ModuleLoader__.load({
             map.set(key, entry)
           }
           entry.apps.push(item)
-          if (item.runtime?.active) entry.activeCount++
+          if (appHasActiveRun(item)) entry.activeCount++
         }
         return [...map.values()]
       }, [serverFolders, projects, projectByDir])
@@ -822,7 +880,19 @@ window.__ModuleLoader__.load({
       const appActive = Boolean(runtime?.active)
       const pendingSelection = Boolean(effectiveViewMode === 'app' && selected && project && selected !== project.directory)
 
-      const logs = runtime?.logs || []
+      // main 调试进程列表（每个主类独立一个进程，可同时运行）
+      const mainRunList = project
+        ? ((project.directory === data?.selected
+          ? (data?.mainRuns || [])
+          : (data?.projects?.find(item => item.directory === project.directory)?.mainRuns) || []))
+        : []
+      const activeMainRuns = mainRunList.filter(item => item?.active)
+      const logs = [
+        ...(runtime?.logs || []),
+        ...mainRunList.flatMap(runItem => (runItem?.logs || []).length
+          ? [`—— main 调试输出（${(runItem.mainClass || '').split('.').pop() || 'main'}）——`, ...runItem.logs]
+          : []),
+      ]
       const filterText = search.trim().toLowerCase()
       const visibleLogs = logs.filter(line => (!errorsOnly || isError(line)) && (!filterText || line.toLowerCase().includes(filterText)))
 
@@ -837,20 +907,42 @@ window.__ModuleLoader__.load({
         setDebugPortInput(String(prefs.debugPort || runtime?.debugPort || globalDefaultDebugPort))
         setFrontendPortInput(String(prefs.frontendPort || project.port || 5173))
         setCustomVisitInput(prefs.customVisitPath || '')
-        setDebugState(null)
-        setDebugError('')
-        setOpenSource(null)
-        setSourceFiles({ files: [], truncated: false, rootCount: 0 })
-        setSourceTree({ rootCount: 0, modules: [], packagesByModule: {}, legacyFallback: false })
-        setSourceTreeExp({ modules: {}, pkgs: {} })
-        setSourceTreeLoadingMod('')
-        setSourceFilesProject('')
-        setCodeSearchOpen(false)
-        setCodeSearchQuery('')
-        setCodeMatchIdx(0)
-        setDbgBottomOpen(false)
-        setEvalResult(null)
-        lastPausedKeyRef.current = ''
+        const dirChanged = uiProjectRef.current !== project.directory
+        uiProjectRef.current = project.directory
+        if (dirChanged) {
+          // 切换工程（含首次载入）：重置调试视图，并恢复该工程上次离开时的界面状态
+          const savedProjectUi = prefs.ui || {}
+          setDebugState(null)
+          setDebugError('')
+          setOpenSource(null)
+          setSourceFiles({ files: [], truncated: false, rootCount: 0 })
+          setSourceTree({ rootCount: 0, modules: [], packagesByModule: {}, legacyFallback: false })
+          setSourceTreeExp(savedProjectUi.sourceTreeExp && typeof savedProjectUi.sourceTreeExp === 'object'
+            ? savedProjectUi.sourceTreeExp
+            : { modules: {}, pkgs: {} })
+          setSourceTreeLoadingMod('')
+          setSourceFilesProject('')
+          setCodeSearchOpen(false)
+          setCodeSearchQuery('')
+          setCodeMatchIdx(0)
+          setDbgBottomOpen(Boolean(savedProjectUi.dbgBottomOpen))
+          setDbgBottomTab(savedProjectUi.dbgBottomTab || 'debug')
+          setEvalResult(null)
+          lastPausedKeyRef.current = ''
+          restoredPkgModsRef.current = new Set()
+          openFileRef.current = savedProjectUi.openFile && savedProjectUi.openFile.relativePath
+            ? savedProjectUi.openFile
+            : null
+          pendingRevealRef.current = ''
+          const savedTab = ['logs', 'debug', 'config', 'raw'].includes(savedProjectUi.activeTab)
+            ? savedProjectUi.activeTab
+            : ''
+          const restoreTab = savedTab === 'debug' && project.framework === 'frontend' ? 'logs' : (savedTab || activeTab)
+          if (restoreTab !== activeTab) {
+            setActiveTab(restoreTab)
+          }
+          // 打开过的源码文件由下方「进入断点调试 Tab」的恢复 effect 统一处理
+        }
         if (project.framework === 'frontend' && activeTab === 'debug') {
           setActiveTab('logs')
         }
@@ -864,8 +956,16 @@ window.__ModuleLoader__.load({
           setJrebelJarInput(f9Prefs.jrebelJar)
         }
         const serverFiles = data?.configFilesMap?.[project.framework]
-        if (Array.isArray(serverFiles) && serverFiles.length > 0 && !serverFiles.some(f => f.id === rawFileId)) {
-          setRawFileId(project.framework === 'frontend' ? (project.web?.viteConfigFile || serverFiles[0].id) : serverFiles[0].id)
+        if (Array.isArray(serverFiles) && serverFiles.length > 0) {
+          const savedRawId = (prefs.ui || {}).rawFileId || ''
+          const validSavedRaw = savedRawId && serverFiles.some(f => f.id === savedRawId)
+          if (!serverFiles.some(f => f.id === rawFileId)) {
+            setRawFileId(validSavedRaw
+              ? savedRawId
+              : (project.framework === 'frontend' ? (project.web?.viteConfigFile || serverFiles[0].id) : serverFiles[0].id))
+          } else if (validSavedRaw && rawFileId !== savedRawId && rawSavedContent === rawContent) {
+            setRawFileId(savedRawId)
+          }
         }
       }, [project?.directory, project?.framework, project?.port, project?.web?.viteConfigFile, globalDefaultDebugPort])
 
@@ -878,6 +978,94 @@ window.__ModuleLoader__.load({
           selected: selected || project?.directory || '',
         })
       }, [sessionId, workspace, effectiveViewMode, activeFolderObj?.path, selected, project?.directory])
+
+      // 持久化全局界面状态：侧栏文件夹展开、列表筛选、侧栏折叠、日志筛选与跟随滚动
+      useEffect(() => {
+        if (sessionId) return
+        writePrefs({
+          ui: {
+            expandedMap,
+            listFilter,
+            sidebarCollapsed,
+            errorsOnly,
+            follow,
+          },
+        })
+      }, [sessionId, expandedMap, listFilter, sidebarCollapsed, errorsOnly, follow])
+
+      // 「断点调试」源码树：恢复展开状态时，为已展开但尚未加载包数据的模块补一次加载
+      useEffect(() => {
+        if (effectiveViewMode !== 'app' || !project || project.framework === 'frontend' || activeTab !== 'debug') return
+        const expModules = sourceTreeExp.modules || {}
+        const missing = Object.keys(expModules).filter(
+          mName => expModules[mName] && !sourceTree.packagesByModule[mName] && !restoredPkgModsRef.current.has(mName))
+        for (const mName of missing) {
+          restoredPkgModsRef.current.add(mName)
+          void loadModulePackages(project, mName, false)
+        }
+      }, [effectiveViewMode, activeTab, project?.directory, project?.framework, sourceTree, sourceTreeExp])
+
+      // 持久化当前工程的界面状态：Tab、调试底部抽屉、源码树展开、配置文件选择、打开中的源码文件
+      useEffect(() => {
+        if (sessionId || !project) return
+        if (persistProjectRef.current !== project.directory) {
+          persistProjectRef.current = project.directory
+          return
+        }
+        // 恢复窗口期 openSource 仍为 null，此时写快照值而不是 null，避免抹掉上次打开的文件
+        const openFile = openFileRef.current
+        saveProjectPref(project.directory, {
+          ui: {
+            activeTab,
+            dbgBottomOpen,
+            dbgBottomTab,
+            sourceTreeExp,
+            rawFileId,
+            openFile,
+          },
+        })
+      }, [sessionId, project?.directory, activeTab, dbgBottomOpen, dbgBottomTab, sourceTreeExp, rawFileId, openSource])
+
+      // 进入「断点调试」时自动恢复上次打开的源码文件（树中选中高亮由 openSource 派生）：
+      // 覆盖挂载后按持久化 Tab 恢复、切换工程后切回调试 Tab 等所有入口
+      useEffect(() => {
+        if (suppressRestoreOpenRef.current) {
+          // 用户主动跳转打开的目标文件即将加载，本次跳过旧文件恢复
+          suppressRestoreOpenRef.current = ''
+          return
+        }
+        if (effectiveViewMode !== 'app' || !project || project.framework === 'frontend' || activeTab !== 'debug') return
+        if (openSource || sourceLoading) return
+        const savedOpen = openFileRef.current
+          || (readPrefs().projectPrefs?.[project.directory]?.ui?.openFile || null)
+        if (savedOpen && savedOpen.relativePath) {
+          void openSourceFile(project, savedOpen.moduleName || '', savedOpen.relativePath, 0)
+        }
+      }, [effectiveViewMode, activeTab, project?.directory, project?.framework, openSource, sourceLoading])
+
+      // 打开/恢复源码文件后，在左侧树中滚动定位到该文件（不可见时才居中，模拟 IDE 的 reveal in tree）
+      useEffect(() => {
+        const want = pendingRevealRef.current
+        if (!want || effectiveViewMode !== 'app' || activeTab !== 'debug') return
+        if (!openSource || openSource.notFound || openSource.id !== want) return
+        const container = dbgTreeRef.current
+        if (!container) return
+        let row = null
+        try {
+          row = container.querySelector(`[data-file-id="${String(want).replace(/(["\\])/g, '\\$1')}"]`)
+        } catch {
+          row = null
+        }
+        if (!row) return
+        const cRect = container.getBoundingClientRect()
+        const rRect = row.getBoundingClientRect()
+        if (rRect.top >= cRect.top && rRect.bottom <= cRect.bottom) {
+          pendingRevealRef.current = ''
+          return
+        }
+        container.scrollTop += (rRect.top - cRect.top) - (container.clientHeight - rRect.height) / 2
+        pendingRevealRef.current = ''
+      }, [openSource, sourceTree, sourceTreeExp, activeTab, effectiveViewMode, sidebarCollapsed])
 
       function showToast(nextToast) {
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
@@ -1127,7 +1315,14 @@ window.__ModuleLoader__.load({
               packagesByModule: built.packagesByModule,
               legacyFallback: Boolean(res.truncated),
             })
-            setSourceTreeExp({ modules: built.expModules, pkgs: built.expPkgs })
+            setSourceTreeExp(prev => {
+              // 合并而非覆盖：保留持久化恢复/打开文件自动补的展开键
+              const modules = { ...prev.modules }
+              const pkgs = { ...prev.pkgs }
+              for (const [k, v] of Object.entries(built.expModules)) if (modules[k] === undefined) modules[k] = v
+              for (const [k, v] of Object.entries(built.expPkgs)) if (pkgs[k] === undefined) pkgs[k] = v
+              return { modules, pkgs }
+            })
             return
           }
 
@@ -1148,7 +1343,14 @@ window.__ModuleLoader__.load({
             packagesByModule,
             legacyFallback: false,
           })
-          setSourceTreeExp({ modules: expModules, pkgs: expPkgs })
+          setSourceTreeExp(prev => {
+            // 合并而非覆盖：保留持久化恢复/打开文件自动补的展开键
+            const modules = { ...prev.modules }
+            const pkgs = { ...prev.pkgs }
+            for (const [k, v] of Object.entries(expModules)) if (modules[k] === undefined) modules[k] = v
+            for (const [k, v] of Object.entries(expPkgs)) if (pkgs[k] === undefined) pkgs[k] = v
+            return { modules, pkgs }
+          })
         } catch (error) {
           setDebugError(error.message)
         } finally {
@@ -1156,14 +1358,32 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const DBG_LINE_HEIGHT = 20
+
+      function jumpToLine(lineNumber) {
+        const el = editAreaRef.current
+        if (!el || !lineNumber) return
+        el.scrollTop = Math.max(0, (lineNumber - 1) * DBG_LINE_HEIGHT - el.clientHeight / 2)
+      }
+
       function applyOpenedSource(targetProject, res, scrollLine = 0) {
         setOpenSource(res)
+        openFileRef.current = res && !res.notFound && res.relativePath
+          ? {
+              moduleName: res.moduleName || '',
+              packageName: res.packageName || '',
+              relativePath: res.relativePath,
+            }
+          : null
+        pendingRevealRef.current = res && !res.notFound && res.id ? res.id : ''
+        suppressRestoreOpenRef.current = ''
+        const text = res && !res.notFound ? (res.lines || []).join('\n') : ''
+        setSrcDraft(text)
+        setSrcOriginal(text)
+        setSrcScroll({ top: 0, left: 0 })
         setCodeMatchIdx(0)
         if (scrollLine > 0) {
-          setTimeout(() => {
-            const el = codeViewRef.current?.querySelector(`[data-line="${scrollLine}"]`)
-            if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
-          }, 40)
+          setTimeout(() => jumpToLine(scrollLine), 50)
         }
         if (res && !res.notFound && res.moduleName) {
           const mName = res.moduleName
@@ -1214,6 +1434,7 @@ window.__ModuleLoader__.load({
           const res = await json('/debug/sources?' + query)
           if (res?.notFound) {
             setOpenSource(res)
+            openFileRef.current = null
             return
           }
           applyOpenedSource(targetProject, res, scrollLine)
@@ -1236,15 +1457,29 @@ window.__ModuleLoader__.load({
             project: project.directory,
             ...extra,
           }
-          if (project.framework === 'f9' && javaHomeInput.trim() && !payload.javaHome) {
-            payload.javaHome = javaHomeInput.trim()
+          if (project.framework === 'f9') {
+            if (javaHomeInput.trim() && !payload.javaHome) payload.javaHome = javaHomeInput.trim()
+            if (action === 'run-main') {
+              if (mavenBinInput.trim() && !payload.mavenBin) payload.mavenBin = mavenBinInput.trim()
+              if (mavenSettingsInput.trim() && !payload.mavenSettings) payload.mavenSettings = mavenSettingsInput.trim()
+              if (jrebelJarInput.trim() && !payload.jrebelJar) payload.jrebelJar = jrebelJarInput.trim()
+            }
           }
-          const res = await json('/debug/action', {
+          // run-main 属于运行操作走 /action；其余调试操作走 /debug/action
+          const endpoint = action === 'run-main' ? '/action' : '/debug/action'
+          const res = await json(endpoint, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
             body: JSON.stringify(payload),
           })
           if (res?.debug) setDebugState(res.debug)
+          if (action === 'run-main') {
+            showToast({
+              type: 'ok',
+              title: 'Rebel Debug 已启动',
+              message: `正在以 Debug + JRebel 启动 ${(payload.mainClass || '').split('.').pop() || '主类'}（工作目录为分支根目录），输出见「运行日志」。`,
+            })
+          }
           if (action === 'eval') {
             setEvalResult({ expr: res.expr, result: res.result })
           } else if (action === 'thread-dump') {
@@ -1256,6 +1491,148 @@ window.__ModuleLoader__.load({
           setDebugError(error.message)
         } finally {
           setDebugBusy(false)
+        }
+      }
+
+      // main 调试进程与 war 运行一样计入「运行中」状态（侧栏圆点/筛选/计数）
+      function appHasActiveRun(item) {
+        return Boolean(item?.runtime?.active || (item?.mainRuns || []).some(runItem => runItem?.active))
+      }
+
+      // main 调试进程与 war 运行一样计入「运行中」状态（侧栏圆点/筛选/计数）
+      function appHasActiveRun(item) {
+        return Boolean(item?.runtime?.active || (item?.mainRuns || []).some(runItem => runItem?.active))
+      }
+
+      // 「更新打包」弹窗：列出文件夹内 war 工程及其依赖模块，勾选后打包到 _docs/更新文档
+      const [updatePkgFolder, setUpdatePkgFolder] = useState(null)
+      const [updatePkgChecked, setUpdatePkgChecked] = useState({})
+      const [updatePkgResult, setUpdatePkgResult] = useState('')
+      // 打包进行中 / 上次成功打包的输出目录：独立于弹窗存在，弹窗关闭后仍保持
+      const [pkgRunning, setPkgRunning] = useState(false)
+      const [pkgLastOutput, setPkgLastOutput] = useState('')
+
+      async function openLocalFolder(dirPath) {
+        if (!dirPath) return
+        try {
+          await json('/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+            body: JSON.stringify({ action: 'open-folder', session: sessionId, workspace, path: dirPath }),
+          })
+          showToast({ type: 'ok', title: '已在资源管理器打开', message: dirPath })
+        } catch (error) {
+          showToast({ type: 'error', title: '打开目录失败', message: error.message })
+        }
+      }
+
+      function openUpdatePackageModal(folderObj) {
+        setUpdatePkgFolder(folderObj)
+        setUpdatePkgChecked({})
+        setUpdatePkgResult('')
+        setModalError('')
+        setModalMode('update-package')
+      }
+
+      function updatePkgItems() {
+        // 直接以当前 /state 的 projects（启动/停止按钮同一数据源）按 groupPath 过滤，
+        // 保证 directory 一定有效；不再依赖弹窗打开时捕获的快照
+        const baseKey = normKey(updatePkgFolder?.path || '')
+        const apps = projects.filter(p => normKey(p.groupPath || p.workspaceRoot || p.directory) === baseKey
+          && p.framework === 'f9' && (p.maven?.relatedModules?.length > 0))
+        return apps.map(app => ({
+          app,
+          modules: (app.maven.relatedModules || [])
+            .filter(mod => mod.directory && mod.packaging !== 'pom')
+            .map(mod => ({ mod, checked: updatePkgChecked[mod.directory] !== false })),
+          configs: (app.exportableConfigs || [])
+            .filter(configId => updatePkgChecked[`config:${app.directory}:${configId}`] === true),
+        }))
+      }
+
+      const updatePkgSelectedCount = updatePkgItems()
+        .reduce((sum, item) => sum + item.modules.filter(entry => entry.checked).length, 0)
+
+      async function submitUpdatePackage() {
+        const items = updatePkgItems()
+          .map(item => ({
+            directory: item.app.directory,
+            name: item.app.name,
+            modules: item.modules.filter(entry => entry.checked)
+              .map(entry => ({ directory: entry.mod.directory, name: entry.mod.name || entry.mod.artifactId, packaging: entry.mod.packaging })),
+            configs: item.configs,
+          }))
+          .filter(item => item.modules.length || item.configs.length)
+        if (!items.length) {
+          setModalError('请至少勾选一个模块工程')
+          return
+        }
+        setModalBusy(true)
+        setPkgRunning(true)
+        setModalError('')
+        try {
+          const res = await json('/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+            body: JSON.stringify({
+              action: 'update-package',
+              session: sessionId,
+              workspace,
+              folderPath: updatePkgFolder?.path || '',
+              items,
+            }),
+          })
+          const results = res.results || []
+          const jarCount = results.reduce((sum, r) => sum + (r.jars || []).length, 0)
+          const firstOutput = results[0]?.outputDir || ''
+          setUpdatePkgResult(results.map(r => `${r.project} → ${r.outputDir}`).join('\n'))
+          if (firstOutput) setPkgLastOutput(firstOutput)
+          showToast({
+            type: 'ok',
+            title: '更新打包完成',
+            message: `已输出 ${jarCount} 个模块 jar 到 ${firstOutput}（模块打包日志见对应工程「运行日志」）`,
+          })
+          triggerRefresh()
+        } catch (error) {
+          setModalError(error.message)
+          // 弹窗可能已被用户关闭：错误同时用 toast 提醒
+          showToast({ type: 'error', title: '更新打包失败', message: error.message })
+        } finally {
+          setModalBusy(false)
+          setPkgRunning(false)
+        }
+      }
+
+      async function stopMainRun(mainClassArg = '', targetProject = null) {
+        const dir = targetProject?.directory || project?.directory
+        if (!dir) return
+        setBusy(true)
+        setActionError('')
+        try {
+          await json('/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+            body: JSON.stringify({
+              action: 'stop-main',
+              session: sessionId,
+              workspace,
+              project: dir,
+              mainClass: mainClassArg || '',
+            }),
+          })
+          showToast({
+            type: 'ok',
+            title: 'main 调试进程已停止',
+            message: (mainClassArg
+              ? `已停止 ${(mainClassArg || '').split('.').pop() || mainClassArg}`
+              : '已停止全部 main 调试进程') + '；war 工程不受影响。',
+          })
+        } catch (error) {
+          setActionError(error.message)
+        } finally {
+          setBusy(false)
+          setMainDdOpen(false)
+          triggerRefresh()
         }
       }
 
@@ -1273,6 +1650,47 @@ window.__ModuleLoader__.load({
             moduleName: openSource.moduleName || '',
             relativePath: openSource.relativePath || '',
           })
+        }
+      }
+
+      async function saveEditedSource() {
+        if (!project || !openSource || openSource.notFound || srcSaving) return
+        if (srcDraft === srcOriginal) return
+        setSrcSaving(true)
+        try {
+          await json('/debug/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+            body: JSON.stringify({
+              action: 'save-source',
+              session: sessionId,
+              workspace,
+              project: project.directory,
+              moduleName: openSource.moduleName || '',
+              relativePath: openSource.relativePath,
+              content: srcDraft,
+            }),
+          })
+          showToast({ type: 'ok', title: '源码已保存', message: `已写回 ${openSource.relativePath}；点击「热编译」编译生效（挂载 JRebel 后免重启热更新）。` })
+          setSrcOriginal(srcDraft)
+          // 保存后重新拉取会卸载重挂编辑器（scrollTop 归零），先记住位置，拉取完成后还原
+          const keepScroll = editAreaRef.current
+            ? { top: editAreaRef.current.scrollTop, left: editAreaRef.current.scrollLeft }
+            : null
+          await openSourceFile(project, openSource.moduleName, openSource.relativePath, 0)
+          if (keepScroll) {
+            setTimeout(() => {
+              const el = editAreaRef.current
+              if (!el) return
+              el.scrollTop = keepScroll.top
+              el.scrollLeft = keepScroll.left
+              setSrcScroll({ top: keepScroll.top, left: keepScroll.left })
+            }, 50)
+          }
+        } catch (error) {
+          showToast({ type: 'error', title: '源码保存失败', message: error.message })
+        } finally {
+          setSrcSaving(false)
         }
       }
 
@@ -1397,13 +1815,16 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('keydown', onKeyDown)
       }, [effectiveViewMode, activeTab, project?.directory, project?.framework, modalMode, openSource, debugState?.paused, debugBusy])
 
+      const activeAppCount = projects.filter(item => appHasActiveRun(item)).length
+      const effectiveListFilter = listFilter ?? (activeAppCount > 0 ? 'active' : 'all')
+
       const visibleFolderEntries = useMemo(() => {
         const needle = listSearch.trim().toLowerCase()
         return assembledFolders
           .map(folder => {
             const apps = folder.apps.filter(item => {
-              const isAct = Boolean(item.runtime?.active)
-              if (listFilter === 'active' && !isAct) return false
+              const isAct = appHasActiveRun(item)
+              if (effectiveListFilter === 'active' && !isAct) return false
               if (!needle) return true
               const hay = [
                 folder.name,
@@ -1426,7 +1847,7 @@ window.__ModuleLoader__.load({
               if (aAct !== bAct) return aAct - bAct
               return `${a.subPath || ''} ${a.name}`.localeCompare(`${b.subPath || ''} ${b.name}`)
             })
-            const totalActive = folder.apps.filter(a => a.runtime?.active).length
+            const totalActive = folder.apps.filter(a => appHasActiveRun(a)).length
             return { folder, apps, totalActive }
           })
           .filter(entry => entry.apps.length > 0)
@@ -1440,9 +1861,7 @@ window.__ModuleLoader__.load({
             if (aWeight !== bWeight) return aWeight - bWeight
             return a.folder.name.localeCompare(b.folder.name)
           })
-      }, [assembledFolders, listFilter, listSearch])
-
-      const activeAppCount = projects.filter(item => item.runtime?.active).length
+      }, [assembledFolders, effectiveListFilter, listSearch])
 
       function selectFolderView(folderObj) {
         if (!folderObj) return
@@ -1791,6 +2210,16 @@ window.__ModuleLoader__.load({
       function updateEnvDraft(section, key, value) {
         setEnvDraft(prev => {
           const base = prev || { f10: {}, f9: {}, frontend: {}, defaults: {} }
+          if (key.includes('.')) {
+            const [outer, inner] = key.split('.')
+            return {
+              ...base,
+              [section]: {
+                ...(base[section] || {}),
+                [outer]: { ...((base[section] || {})[outer] || {}), [inner]: value },
+              },
+            }
+          }
           return {
             ...base,
             [section]: { ...(base[section] || {}), [key]: value },
@@ -1961,6 +2390,8 @@ window.__ModuleLoader__.load({
 
       function renderAppRow(item, { folder = null } = {}) {
         const itemRuntime = item.runtime || { status: 'idle', active: false }
+        const itemMainRuns = (item.mainRuns || []).filter(runItem => runItem?.active)
+        const mainActive = itemMainRuns.length > 0
         const isSelected = effectiveViewMode === 'app' && project?.directory === item.directory
         const itemActive = Boolean(itemRuntime.active)
         const itemRunning = itemRuntime.status === 'running'
@@ -1986,6 +2417,31 @@ window.__ModuleLoader__.load({
         } else if (itemIsFe && !item.web?.depsInstalled && itemRuntime.status === 'idle') {
           subStateText = '未安装依赖'
         }
+        // 每个运行中的 main 进程独占一行，行尾跟自己的停止按钮；点击类名跳转调试窗口并打开该文件
+        const mainSubNodes = itemMainRuns.map(runItem => h('div', {
+          key: runItem.mainClass,
+          className: 'f10-main-sub-row',
+        },
+        h('span', {
+          className: 'f10-item-state f10-item-state--accent f10-main-jump',
+          title: `${runItem.mainClass || ''} · 调试端口 :${runItem.debugPort || '?'} · 点击打开调试窗口并定位该文件`,
+          onClick: event => {
+            event.stopPropagation()
+            suppressRestoreOpenRef.current = '1'
+            selectApp(item, 'debug')
+            void openSourceLocation(item, runItem.mainClass || '')
+          },
+        }, `main 调试中（${(runItem.mainClass || '').split('.').pop() || 'main'}）`),
+        h('button', {
+          type: 'button',
+          className: 'f10-mini-btn f10-mini-btn--stop',
+          disabled: busy || runItem.status === 'stopping',
+          title: `停止 ${runItem.mainClass || ''}（war 工程不受影响）`,
+          onClick: event => {
+            event.stopPropagation()
+            void stopMainRun(runItem.mainClass, item)
+          },
+        }, runItem.status === 'stopping' ? '停止中…' : '停止')))
 
         return h('div', {
           key: item.directory,
@@ -2003,7 +2459,7 @@ window.__ModuleLoader__.load({
         },
         h('div', { className: 'f10-item-top' },
           h('div', { className: 'f10-item-title' },
-            h('span', { className: 'f10-dot', 'data-state': itemRuntime.status }),
+            h('span', { className: 'f10-dot', 'data-state': mainActive && !itemActive ? 'running' : itemRuntime.status }),
             h('span', { className: 'f10-item-name', title: item.directory }, displayTitle),
             h('span', { className: 'f10-badge ' + frameworkBadgeClass(item.framework) }, frameworkLabels[item.framework] || 'F10')),
           h('div', { className: 'f10-item-right' },
@@ -2025,26 +2481,20 @@ window.__ModuleLoader__.load({
                 void act(itemActive ? 'stop' : 'start', { project: item, profile: '', openLogs: !itemActive })
               },
             }, itemActive ? '停止' : '启动'),
-            !sessionId ? h('button', {
-              type: 'button',
-              className: 'f10-mini-btn f10-mini-btn--ghost f10-hover-x',
-              title: '仅从列表移出此应用（不删除本地文件）',
-              onClick: event => {
-                event.stopPropagation()
-                void removeApps(item.directory, item.name)
-              },
-            }, '×') : null)),
-        (subStateText || subHint) ? h('div', { className: 'f10-item-sub' },
+            // 移出应用的入口保留在「清理」弹窗与文件夹总览的「移出列表」，列表行不再显示 ×
+            null)),
+        (subStateText || mainSubNodes.length || subHint) ? h('div', { className: 'f10-item-sub' },
           subStateText ? h('span', {
             className: 'f10-item-state' + (subStateTone ? ` f10-item-state--${subStateTone}` : ''),
             title: itemRuntime.error || undefined,
           }, subStateText) : null,
+          mainSubNodes,
           subHint ? h('span', { className: 'f10-item-subpath', title: subHint }, subHint) : null) : null)
       }
 
-      const allFoldersExpanded = visibleFolderEntries.length > 0 && visibleFolderEntries.every(({ folder }) => {
+      const allFoldersExpanded = visibleFolderEntries.length > 0 && visibleFolderEntries.every(({ folder, totalActive }) => {
         const manual = expandedMap[normKey(folder.path)]
-        return manual !== undefined ? manual : true
+        return manual !== undefined ? manual : Boolean(totalActive > 0)
       })
 
       function toggleAllFolders() {
@@ -2094,6 +2544,7 @@ window.__ModuleLoader__.load({
           type: 'button',
           className: 'f10-dbg-tree-row',
           'data-selected': isCur ? 'true' : 'false',
+          'data-file-id': file.id,
           title: `${file.moduleName} / ${file.relativePath}`,
           onClick: () => {
             void openSourceFile(project, file.moduleName, file.relativePath)
@@ -2148,7 +2599,7 @@ window.__ModuleLoader__.load({
             value: sourceQuery,
             onChange: event => setSourceQuery(event.target.value),
           }))),
-      h('div', { className: 'f10-dbg-tree' },
+      h('div', { className: 'f10-dbg-tree', ref: dbgTreeRef },
         sourceListLoading
           ? h('div', { style: { padding: '8px', fontSize: '12px', color: 'var(--f10-faint)' } }, '正在扫描源码…')
           : (sourceQuery.trim()
@@ -2220,7 +2671,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'f10-side-title-row' },
             h('div', { className: 'f10-brand' },
               h('span', { className: 'f10-mark', 'aria-hidden': true }, 'EP'),
-              h('span', { className: 'f10-side-title' }, 'Epoint 运行')),
+              h('span', { className: 'f10-side-title' }, 'Epoint 运行'),
+              data?.version ? h('span', { className: 'f10-badge', title: '服务端插件版本（重启 DSH 应用后更新）' }, 'v' + data.version) : null),
             h('span', { className: 'f10-badge ' + (activeAppCount ? 'f10-badge--ok' : '') },
               activeAppCount ? `${activeAppCount} 运行中` : `${assembledFolders.length} 组`)),
           h('div', { className: 'f10-side-tools' },
@@ -2264,13 +2716,13 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'f10-pill',
-              'aria-pressed': listFilter === 'all' ? 'true' : 'false',
+              'aria-pressed': effectiveListFilter === 'all' ? 'true' : 'false',
               onClick: () => setListFilter('all'),
             }, `全部 (${projects.length})`),
             h('button', {
               type: 'button',
               className: 'f10-pill',
-              'aria-pressed': listFilter === 'active' ? 'true' : 'false',
+              'aria-pressed': effectiveListFilter === 'active' ? 'true' : 'false',
               onClick: () => setListFilter('active'),
             }, `运行中 (${activeAppCount})`)),
           h('div', { className: 'f10-search' },
@@ -2287,9 +2739,10 @@ window.__ModuleLoader__.load({
             const fKey = normKey(folder.path)
             const isFolderSelected = effectiveViewMode === 'folder' && activeFolderObj && normKey(activeFolderObj.path) === fKey
             const manual = expandedMap[fKey]
+            // 默认折叠：只有文件夹内有运行中的应用才自动展开；用户手动展开/收起过的优先
             const isExpanded = listSearch.trim()
               ? true
-              : (manual !== undefined ? manual : true)
+              : (manual !== undefined ? manual : Boolean(totalActive > 0))
 
             return h('div', {
               key: folder.path,
@@ -2416,6 +2869,31 @@ window.__ModuleLoader__.load({
                     : h('span', { className: 'f10-badge' }, '全部未启动')),
                 h('div', { className: 'f10-path', title: folder.path }, folder.path)),
               h('div', { className: 'f10-head-actions' },
+                folder.apps.some(app => app.framework === 'f9' && (app.maven?.relatedModules?.length > 0))
+                  ? h('button', {
+                    type: 'button',
+                    className: 'f10-btn' + (pkgRunning ? ' f10-btn--primary' : ''),
+                    disabled: busy,
+                    title: pkgRunning
+                      ? '正在打包，点击重新打开打包窗口'
+                      : '打包勾选的依赖模块 jar 与前台资源到工作空间/_docs/更新文档 目录（war 工程本身不打包）',
+                    onClick: () => {
+                      // 打包中或已有结果：重开弹窗并保留当前进度/结果；否则全新打开
+                      if (pkgRunning || updatePkgResult) {
+                        setModalError('')
+                        setModalMode('update-package')
+                      } else {
+                        openUpdatePackageModal(folder)
+                      }
+                    },
+                  }, icon('download'), pkgRunning ? '打包中...' : '更新打包') : null,
+                pkgLastOutput ? h('button', {
+                  type: 'button',
+                  className: 'f10-btn',
+                  disabled: busy,
+                  title: '打开上次打包输出的更新文档日期目录',
+                  onClick: () => { void openLocalFolder(pkgLastOutput) },
+                }, icon('folder'), '打开目录') : null,
                 folderActiveApps.length > 0 ? h('button', {
                   type: 'button',
                   className: 'f10-btn f10-btn--danger',
@@ -2437,7 +2915,10 @@ window.__ModuleLoader__.load({
             h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
               sortedFolderApps.map((app, index) => {
                 const rt = app.runtime || { status: 'idle', active: false }
+                const appMainRuns = (app.mainRuns || []).filter(runItem => runItem?.active)
+                const mainActive = appMainRuns.length > 0
                 const isAct = Boolean(rt.active)
+                const dotState = mainActive && !isAct ? 'running' : rt.status
                 const isRun = rt.status === 'running'
                 const isFe = app.framework === 'frontend'
                 const needDeps = isFe && (!app.web?.depsInstalled || rt.missingDeps)
@@ -2451,13 +2932,17 @@ window.__ModuleLoader__.load({
                   h('div', { className: 'f10-ov-info' },
                     h('div', { className: 'f10-ov-title' },
                       h('span', { style: { font: '12px Consolas,monospace', color: 'var(--f10-faint)' } }, `${index + 1}.`),
-                      h('span', { className: 'f10-dot', 'data-state': rt.status }),
+                      h('span', { className: 'f10-dot', 'data-state': dotState }),
                       h('button', {
                         type: 'button',
                         className: 'f10-ov-name',
                         onClick: () => selectApp(app, 'logs'),
                       }, app.name),
                       h('span', { className: 'f10-badge ' + frameworkBadgeClass(app.framework) }, frameworkLabels[app.framework] || 'F10'),
+                      mainActive ? h('span', {
+                        className: 'f10-badge',
+                        title: appMainRuns.map(runItem => runItem.mainClass || '').join('、'),
+                      }, appMainRuns.length > 1 ? `main 调试中（${appMainRuns.length}）` : 'main 调试中') : null,
                       app.subPath ? h('span', { className: 'f10-badge' }, app.subPath) : null,
                       h('span', { className: 'f10-status' }, states[rt.status] || rt.status)),
                     h('div', { className: 'f10-chips' },
@@ -2500,6 +2985,13 @@ window.__ModuleLoader__.load({
                       disabled: busy || rt.status === 'stopping',
                       onClick: () => { void act('stop', { project: app }) },
                     }, icon('stop'), '停止') : null,
+                    mainActive ? h('button', {
+                      type: 'button',
+                      className: 'f10-btn f10-btn--sm f10-btn--danger',
+                      disabled: busy || appMainRuns.every(runItem => runItem.status === 'stopping'),
+                      title: `停止全部 main 调试进程（${appMainRuns.map(runItem => runItem.mainClass || '').join('、')}），war 工程不受影响`,
+                      onClick: () => { void stopMainRun('', app) },
+                    }, icon('stop'), '停止所有main') : null,
                     h('button', {
                       type: 'button',
                       className: 'f10-btn f10-btn--sm',
@@ -2595,9 +3087,10 @@ window.__ModuleLoader__.load({
           )
           const findNeedle = codeSearchOpen ? codeSearchQuery.trim().toLowerCase() : ''
           const matchingLineNos = []
-          if (findNeedle && openSource?.lines?.length) {
-            for (let i = 0; i < openSource.lines.length; i++) {
-              if (openSource.lines[i].toLowerCase().includes(findNeedle)) matchingLineNos.push(i + 1)
+          if (findNeedle && srcDraft) {
+            const draftLines = srcDraft.split('\n')
+            for (let i = 0; i < draftLines.length; i++) {
+              if (draftLines[i].toLowerCase().includes(findNeedle)) matchingLineNos.push(i + 1)
             }
           }
           const safeMatchIdx = matchingLineNos.length ? ((codeMatchIdx % matchingLineNos.length) + matchingLineNos.length) % matchingLineNos.length : 0
@@ -2608,10 +3101,7 @@ window.__ModuleLoader__.load({
             const nextIdx = ((safeMatchIdx + delta) % matchingLineNos.length + matchingLineNos.length) % matchingLineNos.length
             setCodeMatchIdx(nextIdx)
             const targetLine = matchingLineNos[nextIdx]
-            setTimeout(() => {
-              const el = codeViewRef.current?.querySelector(`[data-line="${targetLine}"]`)
-              if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' })
-            }, 10)
+            setTimeout(() => jumpToLine(targetLine), 10)
           }
 
           mainContent = h('div', { className: 'f10-main' },
@@ -2642,6 +3132,7 @@ window.__ModuleLoader__.load({
                   onClick: () => setSidebarCollapsed(c => !c),
                 }, icon('panelLeft'), sidebarCollapsed ? '展开源码树' : '收起树'),
                 h('span', { className: 'f10-badge ' + frameworkBadgeClass(project.framework) }, frameworkLabels[project.framework] || 'F10'),
+                project.framework === 'f9' && project.runMode === 'deploy' ? h('span', { className: 'f10-badge' }, '部署式') : null,
                 h('span', { className: 'f10-dbg-topbar-title', title: project.directory }, project.name || project.displayName),
                 h('span', { className: 'f10-status', role: 'status' },
                   h('span', { className: 'f10-dot', 'data-state': appStatus }),
@@ -2761,6 +3252,33 @@ window.__ModuleLoader__.load({
                         title: '关闭查找',
                         onClick: () => setCodeSearchOpen(false),
                       }, '×')) : null,
+                    openSource && !openSource.notFound ? h('button', {
+                      type: 'button',
+                      className: 'f10-mini-btn' + (srcDirty ? ' f10-mini-btn--start' : ' f10-mini-btn--ghost'),
+                      disabled: !srcDirty || srcSaving,
+                      title: srcDirty ? '保存写回工程源码 (Ctrl+S)' : '内容未修改，直接在代码区编辑后保存',
+                      onClick: () => void saveEditedSource(),
+                    }, srcSaving ? '保存中…' : '保存') : null,
+                    openSource && !openSource.notFound && srcDirty ? h('button', {
+                      type: 'button', className: 'f10-mini-btn f10-mini-btn--ghost',
+                      disabled: srcSaving,
+                      title: '放弃未保存的修改，还原为磁盘内容',
+                      onClick: () => { setSrcDraft(srcOriginal); setCodeMatchIdx(0) },
+                    }, '还原') : null,
+                    openSource && !openSource.notFound ? h('button', {
+                      type: 'button', className: 'f10-mini-btn f10-mini-btn--start',
+                      disabled: srcSaving
+                        || mainRunList.some(runItem => runItem?.active && runItem.mainClass === openSource.fqcn)
+                        || !/\bpublic\s+static\s+void\s+main\s*\(/.test(srcDraft),
+                      title: mainRunList.some(runItem => runItem?.active && runItem.mainClass === openSource.fqcn)
+                        ? '该 main 类已在调试运行中，请在头部下拉里停止它'
+                        : (/\bpublic\s+static\s+void\s+main\s*\(/.test(srcDraft)
+                          ? '以 JRebel + Debug 模式独立启动该类 main 方法（可与其他 main 并行调试；不影响 war 工程启停）'
+                          : '该类未找到 public static void main 方法，无法独立启动'),
+                      onClick: () => {
+                        void debugAct('run-main', { mainClass: openSource.fqcn, syncModules: syncModulesInput }).then(() => triggerRefresh())
+                      },
+                    }, icon('play'), '调试') : null,
                     openSource && !openSource.notFound && !codeSearchOpen ? h('button', {
                       type: 'button', className: 'f10-mini-btn f10-mini-btn--ghost',
                       title: '页内查找方法或文本 (Ctrl+F)',
@@ -2784,34 +3302,62 @@ window.__ModuleLoader__.load({
                   : (!openSource ? h('div', { style: { padding: '24px 28px', color: 'var(--f10-faint)', fontSize: '12.5px', lineHeight: 1.9 } },
                     h('div', { style: { fontWeight: 700, color: 'var(--f10-ink)', marginBottom: '6px' } }, '二级沉浸式源码断点工作区：'),
                     h('div', null, '1. 左侧已切换为本工程源码树，可按「模块 → 包 → 类」展开，或直接输入类名全工程搜索；'),
-                    h('div', null, '2. 点击左侧代码行号打红点设断点（支持启动前预设；按 Ctrl+F 可快速页内定位方法）；'),
+                    h('div', null, '2. 点击代码左侧的行号栏打红点设断点（支持启动前预设；按 Ctrl+F 可快速页内定位方法）；代码区可直接编辑，修改后点「保存」写回，热编译后生效。'),
                     h('div', null, '3. 点顶部「启动调试」并访问接口触发断点后，下方调试抽屉自动展开；'),
                     h('div', null, '4. 暂停时可左右对照调用栈与变量、直接表达式求值，支持快捷键 F7(步入) / F8(跳过) / F9(继续)。'))
                     : (openSource.notFound ? h('div', { style: { padding: '18px', color: 'var(--f10-warn)', fontSize: '12.5px' } },
                       `当前暂停在 ${openSource.fqcn} (${openSource.file || ''})，未在本工程及其关联源码模块中找到对应 .java 文件（可能位于第三方 JAR 包中），请点击顶部「跳出 / 跳过」或展开下方调用栈选择本工程栈帧。`)
-                      : h('div', { className: 'f10-dbg-code', ref: codeViewRef },
-                        (openSource.lines || []).map((lineText, idx) => {
-                          const lineNo = idx + 1
-                          const hasBp = bpByClassLine.has(`${openSource.fqcn}:${lineNo}`)
-                          const isPausedLine = pausedMatchesOpen && pausedLoc?.line === lineNo
-                          const isFindLine = Boolean(activeFindLine && activeFindLine === lineNo)
-                          const cls = 'f10-dbg-line'
-                            + (hasBp ? ' f10-dbg-line--bp' : '')
-                            + (isPausedLine ? ' f10-dbg-line--paused' : '')
-                            + (isFindLine ? ' f10-dbg-line--find' : '')
-                          return h('div', {
-                            key: lineNo,
-                            'data-line': lineNo,
-                            className: cls,
-                            title: hasBp ? `点击取消第 ${lineNo} 行断点` : `点击在第 ${lineNo} 行设置断点`,
-                            onClick: () => toggleLineBreakpoint(lineNo),
-                          },
-                          h('span', { className: 'f10-dbg-gutter' },
+                      : h('div', { className: 'f10-dbg-code f10-dbg-code--edit' },
+                        h('div', { className: 'f10-dbg-gutter-col' },
+                          h('div', { className: 'f10-dbg-gutter-inner', style: { transform: `translateY(${-srcScroll.top}px)` } },
+                          srcDraftLines.map((_, idx) => {
+                            const lineNo = idx + 1
+                            const hasBp = bpByClassLine.has(`${openSource.fqcn}:${lineNo}`)
+                            const isPausedLine = pausedMatchesOpen && pausedLoc?.line === lineNo
+                            return h('div', {
+                              key: lineNo,
+                              className: 'f10-dbg-gutter-row'
+                                + (hasBp ? ' f10-dbg-gutter-row--bp' : '')
+                                + (isPausedLine ? ' f10-dbg-gutter-row--paused' : ''),
+                              title: hasBp ? `点击取消第 ${lineNo} 行断点` : `点击在第 ${lineNo} 行设置断点`,
+                              onClick: () => toggleLineBreakpoint(lineNo),
+                            },
                             h('span', { className: 'f10-dbg-bp-dot' }),
                             isPausedLine ? '▶' : '',
-                            String(lineNo)),
-                          h('span', { className: 'f10-dbg-src' }, renderJavaLine(lineText, findNeedle)))
-                        }))))),
+                            String(lineNo))
+                          }))),
+                        h('div', { className: 'f10-dbg-code-main' },
+                          h('div', {
+                            className: 'f10-dbg-highlight',
+                            style: { transform: `translate(${-srcScroll.left}px, ${-srcScroll.top}px)` },
+                          },
+                          srcDraftLines.map((lineText, idx) => {
+                            const lineNo = idx + 1
+                            const hasBp = bpByClassLine.has(`${openSource.fqcn}:${lineNo}`)
+                            const isPausedLine = pausedMatchesOpen && pausedLoc?.line === lineNo
+                            const isFindLine = Boolean(activeFindLine && activeFindLine === lineNo)
+                            const cls = 'f10-dbg-line'
+                              + (hasBp ? ' f10-dbg-line--bp' : '')
+                              + (isPausedLine ? ' f10-dbg-line--paused' : '')
+                              + (isFindLine ? ' f10-dbg-line--find' : '')
+                            return h('div', { key: lineNo, 'data-line': lineNo, className: cls },
+                              h('span', { className: 'f10-dbg-src' }, renderJavaLine(lineText, findNeedle)))
+                          })),
+                          h('textarea', {
+                            className: 'f10-dbg-edit',
+                            ref: editAreaRef,
+                            wrap: 'off',
+                            spellCheck: false,
+                            value: srcDraft,
+                            onChange: event => setSrcDraft(event.target.value),
+                            onScroll: event => setSrcScroll({ top: event.target.scrollTop, left: event.target.scrollLeft }),
+                            onKeyDown: event => {
+                              if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+                                event.preventDefault()
+                                void saveEditedSource()
+                              }
+                            },
+                          })))))),
 
               h('div', { className: 'f10-dbg-bottom' + (dbgBottomOpen ? '' : ' f10-dbg-bottom--collapsed') },
                 h('div', { className: 'f10-dbg-toolhead' },
@@ -2991,14 +3537,16 @@ window.__ModuleLoader__.load({
                     onClick: () => setViewMode('folder'),
                   }, icon('back'), activeFolderObj.name) : null,
                   h('span', { className: 'f10-badge ' + frameworkBadgeClass(project.framework) }, frameworkLabels[project.framework] || 'F10'),
+                  project.framework === 'f9' && project.runMode === 'deploy'
+                    ? h('span', { className: 'f10-badge', title: 'war 工程未内置 tomcat7 插件：未配置外部容器时以内嵌 Tomcat 7 直跑（端口取 pom maven.tomcat.port）；配置了「F9 外部容器」则自动打包部署运行' }, '部署式')
+                    : null,
                   h('h2', null, project.name || project.displayName),
                   project.subPath ? h('span', { className: 'f10-badge' }, project.subPath) : null,
                   h('span', { className: 'f10-status', role: 'status' },
                     h('span', { className: 'f10-dot', 'data-state': appStatus }),
                     states[appStatus] || appStatus),
-                  headVisitUrl && appStatus !== 'running'
-                    ? h('span', { style: { font: '11.5px Consolas,monospace', color: 'var(--f10-faint)' } }, headVisitUrl)
-                    : null),
+                  // 访问地址不再展示在标题行（下方 chips 已有「入口」，运行中时右上角有「打开访问 ↗」）
+                  null),
                 h('div', { className: 'f10-path', title: project.directory }, project.directory)),
               h('div', { className: 'f10-head-actions' },
                 appStatus === 'running' && headVisitUrl ? h('a', {
@@ -3011,6 +3559,49 @@ window.__ModuleLoader__.load({
                 isFe && !appActive && (needFrontendInstall || frontendInstalling)
                   ? btn(frontendInstalling ? '安装中…' : `安装依赖 (${project.web?.packageManager || 'pnpm'})`, 'install', frontendInstalling, needFrontendInstall ? 'f10-btn--primary' : '', 'download', '安装前端依赖')
                   : null,
+                activeMainRuns.length ? h('div', { className: 'f10-main-dd' },
+                  mainDdOpen ? h('div', {
+                    style: { position: 'fixed', inset: 0, zIndex: 35 },
+                    onClick: () => setMainDdOpen(false),
+                  }) : null,
+                  h('button', {
+                    type: 'button',
+                    className: 'f10-btn f10-btn--sm',
+                    disabled: busy,
+                    title: '查看所有运行中的 main 调试进程',
+                    onClick: () => setMainDdOpen(prev => !prev),
+                  }, '▶ main 调试中（' + activeMainRuns.length + '）', icon('chevron')),
+                  mainDdOpen ? h('div', { className: 'f10-main-dd-menu' },
+                    activeMainRuns.map(runItem => h('div', { key: runItem.mainClass, className: 'f10-main-dd-row' },
+                      h('span', {
+                        className: 'f10-main-dd-name f10-main-jump',
+                        title: `${runItem.mainClass || ''} · 点击打开调试窗口并定位该文件`,
+                        onClick: () => {
+                          suppressRestoreOpenRef.current = '1'
+                          if (activeTab !== 'debug') setActiveTab('debug')
+                          void openSourceLocation(project, runItem.mainClass || '')
+                          setMainDdOpen(false)
+                        },
+                      },
+                      (runItem.mainClass || '').split('.').pop() || 'main'),
+                      h('span', { className: 'f10-main-dd-port', title: '调试端口' }, `:${runItem.debugPort || '?'}`),
+                      h('button', {
+                        type: 'button',
+                        className: 'f10-btn f10-btn--sm f10-btn--danger',
+                        disabled: runItem.status === 'stopping' || busy,
+                        title: `停止 ${runItem.mainClass || ''}（war 工程不受影响）`,
+                        onClick: () => void stopMainRun(runItem.mainClass),
+                      }, runItem.status === 'stopping' ? '停止中…' : '停止'),
+                    )),
+                  ) : null,
+                ) : null,
+                activeMainRuns.length ? h('button', {
+                  type: 'button',
+                  className: 'f10-btn f10-btn--sm f10-btn--danger',
+                  disabled: busy || activeMainRuns.every(runItem => runItem.status === 'stopping'),
+                  title: '停止该工程全部 main 调试进程（war 工程不受影响）',
+                  onClick: () => void stopMainRun(''),
+                }, '停止所有main') : null,
                 !appActive ? btn('启动', 'start', frontendInstalling, needFrontendInstall ? '' : 'f10-btn--primary', 'play', isFe ? '启动前端开发服务' : (debugEnabledInput ? '启动后端（已勾选开启断点调试端口，不阻塞启动）' : '启动后端服务')) : null,
                 !isFe && !isF9 && appActive && appStatus !== 'stopping'
                   ? btn(runtime?.compiling ? '编译中…' : '热编译', 'hot-compile', Boolean(runtime?.compiling), 'f10-btn--primary', 'bolt', '增量编译后端工程及已引入源码工程的 class，免重启生效')
@@ -3020,8 +3611,8 @@ window.__ModuleLoader__.load({
                   && (project.hotload?.includedBuilds?.length > 0)
                   ? btn('热部署 JAR', 'hot-deploy-jar', Boolean(runtime?.compiling), '', 'bolt')
                   : null,
-                isF9 && appActive && appStatus !== 'stopping' && runtime?.jrebel
-                  ? btn(runtime?.compiling ? '编译中…' : '热编译', 'hot-compile', Boolean(runtime?.compiling), 'f10-btn--primary', 'bolt', '增量编译 class 触发 JRebel 热加载')
+                isF9 && appStatus !== 'stopping' && (appActive || activeMainRuns.length > 0) && (runtime?.jrebel || activeMainRuns.some(runItem => runItem.jrebel))
+                  ? btn(runtime?.compiling ? '编译中…' : '热编译', 'hot-compile', Boolean(runtime?.compiling), 'f10-btn--primary', 'bolt', '增量编译 class 触发 JRebel 热加载（war 工程 main 调试进程均可）')
                   : null,
                 isF9 && appStatus !== 'stopping' && f9Modules.length > 0
                   ? btn(runtime?.compiling ? '同步中…' : '同步模块', 'sync-modules', Boolean(runtime?.compiling), '', 'refresh', '按依赖顺序将关联源码模块 install 到本地 Maven 仓库')
@@ -3072,7 +3663,7 @@ window.__ModuleLoader__.load({
                 className: 'f10-toggle',
                 title: appActive
                   ? '已启动，如需切换调试端口开关请点击停止或重启'
-                  : '启动时默认开放本地断点调试端口（非阻塞，不卡住启动），可在「断点调试」页免装 IDEA/Eclipse 直接打断点',
+                  : '启动时默认开放本地断点调试端口（非阻塞，不卡住启动）；端口被占用时会自动 +1 顺延（最多尝试 10 个），实际端口以启动后的「调试端口」徽章为准',
               },
                 h('input', {
                   type: 'checkbox',
@@ -3083,7 +3674,7 @@ window.__ModuleLoader__.load({
                     setDebugEnabledInput(checked)
                     saveProjectPref(project.directory, { debugEnabled: checked })
                   },
-                }), `开启断点调试 (:${debugPortInput || globalDefaultDebugPort})`) : null,
+                }), `开启断点调试 (:${debugPortInput || globalDefaultDebugPort}${appActive ? '' : '，被占用自动顺延'})`) : null,
               h('div', { className: 'f10-chips' },
                 h('span', { className: 'f10-chip' }, `端口 :${project.port ?? '?'}`),
                 headVisitUrl ? h('span', { className: 'f10-chip' },
@@ -3564,7 +4155,11 @@ window.__ModuleLoader__.load({
                       checked: jrebelInput,
                       onChange: event => { setJrebelInput(event.target.checked); setConfigDirty(true) },
                     }),
-                    `启动时挂载 JRebel 热加载（rebel.xml：${configDraft.maven?.hasRebelXml ? '已生成' : '未检测到'}）`))
+                    `启动时挂载 JRebel 热加载（rebel.xml：${configDraft.maven?.hasRebelXml ? '已生成' : '未检测到'}）`,
+                    jrebelInput && !(jrebelJarInput.trim() || configDraft.maven?.toolchain?.jrebelJar)
+                      ? h('span', { className: 'f10-env-hint f10-env-hint--warn', style: { marginLeft: '8px' } },
+                        '未填写 JRebel Agent 文件，启动会失败：请在上方填写匹配 JDK 的 DLL / jrebel.jar，或在「全局环境配置」维护')
+                      : null))
                   : h('section', { key: 'gradle', className: 'f10-cfg-card' },
                     h('div', { className: 'f10-cfg-card-head' },
                       h('span', { className: 'f10-cfg-title' }, '构建与运行端口'),
@@ -3750,6 +4345,86 @@ window.__ModuleLoader__.load({
                   disabled: modalBusy,
                   onClick: () => { void restoreApps(ha.path) },
                 }, '恢复'))) : h('div', { className: 'f10-clean-row', style: { color: 'var(--f10-faint)' } }, '暂无已隐藏的单个应用。')))))
+      } else if (modalMode === 'update-package') {
+        const pkgItems = updatePkgItems()
+        modalNode = h('div', {
+          className: 'f10-modal-backdrop',
+          // 打包过程中也允许关闭弹窗（后台打包继续进行，可从总览「打包中...」按钮重新打开）
+          onClick: event => { if (event.target === event.currentTarget) setModalMode('') },
+        },
+        h('div', { className: 'f10-modal', role: 'dialog', 'aria-label': '更新打包' },
+          h('div', { className: 'f10-modal-head' },
+            h('h3', null, '更新打包（依赖模块 jar + 前台资源）'),
+            h('button', { type: 'button', className: 'f10-btn f10-btn--sm', onClick: () => setModalMode('') }, icon('close'), '关闭')),
+          h('div', { className: 'f10-modal-body' },
+            h('div', { className: 'f10-notice f10-notice--info' },
+              '勾选需要打包的依赖模块工程（jingjia_xx.action / jingjia_xx.bizlogic），war 工程本身不打包；',
+              '打包完成后模块 jar 与模块自带的 src/main/webapp 前台资源会复制到工作空间的 ',
+              h('strong', null, '_docs/更新文档/' + new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })), ' 目录。'),
+            modalError ? h('div', { className: 'f10-notice f10-notice--error' }, modalError) : null,
+            pkgItems.length ? pkgItems.map(item => h('div', { key: item.app.directory, style: { marginBottom: '10px' } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' } },
+                h('strong', { style: { fontSize: '12.5px' } }, item.app.name),
+                h('span', { className: 'f10-badge' }, 'war 工程不打包'),
+                h('span', { style: { flex: 1 } }),
+                h('button', {
+                  type: 'button',
+                  className: 'f10-btn f10-btn--sm',
+                  disabled: modalBusy,
+                  onClick: () => setUpdatePkgChecked(prev => {
+                    const next = { ...prev }
+                    for (const entry of item.modules) next[entry.mod.directory] = !item.modules.every(e2 => e2.checked)
+                    return next
+                  }),
+                }, item.modules.every(entry => entry.checked) ? '全不选' : '全选')),
+              h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px', paddingLeft: '10px' } },
+                item.modules.map(entry => h('label', {
+                  key: entry.mod.directory,
+                  style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', cursor: 'pointer', minWidth: 0 },
+                },
+                h('input', {
+                  type: 'checkbox',
+                  disabled: modalBusy,
+                  checked: entry.checked,
+                  onChange: event => setUpdatePkgChecked(prev => ({ ...prev, [entry.mod.directory]: event.target.checked })),
+                }),
+                h('span', {
+                  style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
+                  title: entry.mod.directory,
+                }, `${entry.mod.name || entry.mod.artifactId}${entry.mod.hasWebapp ? '（含前台资源）' : ''}`))),
+              // 可选工程配置文件：按 war 工程名分文件夹导出，避免同名配置覆盖
+              (item.app.exportableConfigs || []).length ? h('div', { style: { marginTop: '6px', paddingLeft: '10px' } },
+                h('div', { style: { fontSize: '11.5px', color: 'var(--f10-faint)', marginBottom: '2px' } },
+                  `工程配置文件（可选，导出到 输出目录/${item.app.name}/）：`),
+                h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
+                  item.app.exportableConfigs.map(configId => h('label', {
+                    key: configId,
+                    style: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', cursor: 'pointer', minWidth: 0 },
+                  },
+                  h('input', {
+                    type: 'checkbox',
+                    disabled: modalBusy,
+                    checked: updatePkgChecked[`config:${item.app.directory}:${configId}`] === true,
+                    onChange: event => setUpdatePkgChecked(prev => ({ ...prev, [`config:${item.app.directory}:${configId}`]: event.target.checked })),
+                  }),
+                  h('span', { style: { font: '12px Consolas,monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } }, configId))))) : null)))
+              : h('div', { style: { padding: '10px', color: 'var(--f10-faint)', fontSize: '12px' } },
+                '当前文件夹没有带依赖模块的 F9 工程。'),
+            updatePkgResult ? h('div', { className: 'f10-notice f10-notice--info', style: { whiteSpace: 'pre-wrap', display: 'flex', alignItems: 'center', gap: '10px', justifyContent: 'space-between', flexWrap: 'wrap' } },
+              h('span', { style: { whiteSpace: 'pre-wrap', minWidth: 0 } }, '已完成：\n' + updatePkgResult),
+              pkgLastOutput ? h('button', {
+                type: 'button',
+                className: 'f10-btn f10-btn--sm',
+                onClick: () => { void openLocalFolder(pkgLastOutput) },
+              }, icon('folder'), '打开目录') : null) : null),
+          h('div', { className: 'f10-modal-foot' },
+            h('button', { type: 'button', className: 'f10-btn', onClick: () => setModalMode('') }, '取消'),
+            h('button', {
+              type: 'button',
+              className: 'f10-btn f10-btn--primary',
+              disabled: modalBusy || !updatePkgSelectedCount,
+              onClick: () => { void submitUpdatePackage() },
+            }, modalBusy ? '打包中…（见运行日志）' : `打包（${updatePkgSelectedCount} 个模块）`))))
       } else if (modalMode === 'settings') {
         const resMap = envData?.resolved || {}
         const missingItems = envSummary?.missingItems || []
@@ -3757,10 +4432,15 @@ window.__ModuleLoader__.load({
 
         const renderEnvField = (section, key, label, placeholderHint, { fullWidth = true, required = true } = {}) => {
           const fullKey = `${section}.${key}`
-          const info = resMap[section]?.[key] || {}
+          const keyPath = key.split('.')
+          const info = keyPath.length > 1
+            ? (resMap[section]?.[keyPath[0]]?.[keyPath[1]] || {})
+            : (resMap[section]?.[key] || {})
           const missingEntry = missingByKey.get(fullKey) || null
           const isRelevantMissing = Boolean(missingEntry) && info.status !== 'manual' && info.status !== 'auto'
-          const draftVal = envDraft?.[section]?.[key] ?? ''
+          const draftVal = keyPath.length > 1
+            ? (envDraft?.[section]?.[keyPath[0]]?.[keyPath[1]] ?? '')
+            : (envDraft?.[section]?.[key] ?? '')
           const status = info.status || (required || isRelevantMissing ? 'missing' : 'optional-empty')
 
           let badgeText = '未配置（可选）'
@@ -3858,6 +4538,22 @@ window.__ModuleLoader__.load({
               renderEnvField('f9', 'mavenBin', 'Maven 可执行文件 (mvn.bat / mvn.cmd)', '填写脚本路径或 PATH 中的 Maven 命令', { required: true }),
               renderEnvField('f9', 'mavenSettings', '全局 Maven settings.xml（可选）', '留空自动使用 Maven conf/settings.xml', { required: false }),
               renderEnvField('f9', 'jrebelJar', 'JRebel Agent 文件（可选）', '填写匹配 JDK 的 DLL 或发行包中的 jrebel.jar', { required: false }))),
+          },
+          {
+            id: 'f9-external',
+            hasIssue: sectionHasIssue('f9'),
+            node: h('section', {
+              key: 'f9-external',
+              className: 'f10-cfg-card' + (missingItems.some(m => m.key.startsWith('f9.external.')) ? ' f10-cfg-card--warn' : ''),
+            },
+            h('div', { className: 'f10-cfg-card-head' },
+              h('span', { className: 'f10-cfg-title' }, 'F9 外部容器（部署式 war 工程）'),
+              h('span', { className: 'f10-cfg-sub' }, '容器目录留空时部署式工程自动以内嵌 Tomcat 7 直跑；填写 Tomcat / TongWeb 目录则打包部署运行')),
+            h('div', { className: 'f10-form-grid' },
+              renderEnvField('f9', 'external.containerType', '容器类型', 'tomcat 或 tongweb，留空按容器目录自动识别', { required: false }),
+              renderEnvField('f9', 'external.containerHome', '容器安装目录', '填写 Tomcat / TongWeb 安装根目录（含 bin、conf）', { required: false }),
+              renderEnvField('f9', 'external.startScript', '启动脚本（可选）', '留空 Tomcat 使用 bin\\catalina.bat；TongWeb 建议手填 start 脚本', { required: false }),
+              renderEnvField('f9', 'external.deployDir', '部署目录（可选）', '留空 Tomcat 使用 webapps；TongWeb 使用 applications', { required: false }))),
           },
           {
             id: 'frontend',
@@ -3963,7 +4659,7 @@ window.__ModuleLoader__.load({
 
       return h('section', {
         ref: panelRef,
-        className: 'f10-panel',
+        className: 'f10-panel' + (sessionId ? ' f10-panel--embedded' : ''),
         'data-theme': darkTheme ? 'dark' : 'light',
         'aria-label': 'Epoint 运行面板',
       },

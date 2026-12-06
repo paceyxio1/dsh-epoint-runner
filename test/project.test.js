@@ -442,3 +442,68 @@ test('detects sibling vue-web package manager instead of hardcoding pnpm and app
   })
   assert.equal(pLocal.maven.toolchain.javaHome, localJdk8)
 })
+
+test('discovers war projects without tomcat7 plugin as deploy-mode F9 projects', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-f9-deploy-'))
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const warDir = join(workspace, 'EpointBid_JingJia')
+  await mkdir(join(warDir, 'src', 'main', 'webapp', 'WEB-INF'), { recursive: true })
+  await writeFile(join(warDir, 'pom.xml'), [
+    '<project>',
+    '  <parent><groupId>com.epoint</groupId><artifactId>jingjia-frame</artifactId><version>1.0.40</version></parent>',
+    '  <artifactId>EpointBid_JingJia</artifactId>',
+    '  <packaging>war</packaging>',
+    '  <properties>',
+    '    <maven.tomcat.port>8089</maven.tomcat.port>',
+    '    <maven.tomcat.path>/${project.artifactId}</maven.tomcat.path>',
+    '  </properties>',
+    '  <build><finalName>EpointBid_JingJia</finalName></build>',
+    '</project>',
+  ].join('\n'))
+  await writeFile(join(warDir, 'src', 'main', 'webapp', 'WEB-INF', 'web.xml'),
+    '<web-app><listener><listener-class>org.springframework.web.context.ContextLoaderListener</listener-class></listener></web-app>')
+
+  const projects = await discoverProjects(workspace)
+  assert.equal(projects.length, 1)
+  const [p] = projects
+  assert.equal(p.framework, 'f9')
+  assert.equal(p.runMode, 'deploy')
+  assert.equal(p.maven.runMode, 'deploy')
+  assert.equal(p.maven.warFinalName, 'EpointBid_JingJia')
+  assert.equal(p.contextPath, '/EpointBid_JingJia/')
+  assert.equal(p.maven.tomcatPathSource, 'property')
+  // pom properties 的 maven.tomcat.port 是部署式工程启动端口的第一优先级（1.0.40+ 标准版约定）
+  assert.equal(p.port, 8089)
+  assert.equal(p.maven.tomcatPortSource, 'property')
+})
+
+test('deploy-mode F9 reads the HTTP port from the configured container server.xml', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'dsh-f9-deploy-port-'))
+  t.after(() => rm(workspace, { recursive: true, force: true }))
+  const tomcatHome = join(workspace, 'tomcat')
+  await mkdir(join(tomcatHome, 'conf'), { recursive: true })
+  await writeFile(join(tomcatHome, 'conf', 'server.xml'), [
+    '<Server><Service name="Catalina">',
+    '<Connector port="8009" protocol="AJP/1.3" redirectPort="8443"/>',
+    '<Connector connectionTimeout="20000" port="9090" protocol="HTTP/1.1" redirectPort="8443"/>',
+    '</Service></Server>',
+  ].join('\n'))
+  const warDir = join(workspace, 'EpointBid_JingJia')
+  await mkdir(join(warDir, 'src', 'main', 'webapp', 'WEB-INF'), { recursive: true })
+  await writeFile(join(warDir, 'pom.xml'),
+    '<project><artifactId>EpointBid_JingJia</artifactId><packaging>war</packaging></project>')
+  await writeFile(join(warDir, 'src', 'main', 'webapp', 'WEB-INF', 'web.xml'),
+    '<web-app><listener><listener-class>org.springframework.web.context.ContextLoaderListener</listener-class></listener></web-app>')
+
+  const [p] = await discoverProjects(workspace, {
+    envContext: {
+      effective: {
+        f9: { external: { containerType: 'tomcat', containerHome: tomcatHome, startScript: '', deployDir: '' } },
+      },
+    },
+  })
+  assert.equal(p.framework, 'f9')
+  assert.equal(p.runMode, 'deploy')
+  assert.equal(p.port, 9090)
+  assert.equal(p.maven.tomcatPortSource, 'container')
+})

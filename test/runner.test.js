@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { buildFrontendArguments, buildMavenEnv, createRunner, resolveJrebelJvmOption } from '../runner.js'
+import { buildContainerEnv, buildFrontendArguments, buildMavenEnv, createRunner, patchWarRebelXml, resolveDeployContainer, resolveJrebelJvmOption } from '../runner.js'
 
 const f9Toolchain = {
   javaHome: 'D:\\jdk8',
@@ -75,8 +75,7 @@ function fixture(options = {}) {
   return { runner, commands, processes }
 }
 
-test('runs Gradle in the F10 directory and waits for the Spring Boot startup log', async () => {
-  const { runner, commands, processes } = fixture()
+test('runs Gradle in the F10 directory and waits for the Spring Boot startup log', async () => {  const { runner, commands, processes } = fixture()
   assert.equal((await runner.start(project)).status, 'starting')
   assert.equal(commands[0].cwd, project.directory)
   const [command, disableAutoRun, disableExpansion, execute, codePage, utf8, redirect, then, ...gradle] = commands[0].argv
@@ -113,13 +112,21 @@ test('launches debug on the app JVM, and restart preserves the selected dependen
   assert.equal(processes[1].signals, 1)
 })
 
-test('port conflicts never start or stop a process and profile names are allowlisted', async () => {
+test('occupied debug port auto-increments while the app port stays fixed; profile names are allowlisted', async () => {
   const { runner, processes } = fixture({ portBusy: async port => port === 5005 })
   await assert.rejects(runner.start(project, { profile: 'online & other' }), /没有这个依赖配置/)
-  const result = await runner.start(project, { debug: true })
-  assert.equal(result.status, 'failed')
-  assert.match(result.error, /5005 已被占用/)
+  await runner.start(project, { debug: true })
+  const runtime = runner.status(project.directory, true)
+  assert.equal(runtime.debugPort, 5006)
+  assert.ok(runtime.logs.some(line => line.includes('调试端口 5005 被占用，已自动改用 5006')))
   await runner.stop(project.directory)
+  assert.equal(processes.length, 1)
+})
+
+test('debug port scan gives up with an actionable message when the window is fully occupied', async () => {
+  const { runner, processes } = fixture({ portBusy: async () => true })
+  await assert.rejects(runner.start(project, { debug: true, debugPort: 5005 }), /连续 10 个端口均被占用/)
+  await runner.dispose()
   assert.equal(processes.length, 0)
 })
 
@@ -804,6 +811,55 @@ test('F9 strips inherited JRebel and JDWP from Maven builds and starts with only
   assert.equal(process.env.MAVEN_OPTS, inherited.MAVEN_OPTS)
 })
 
+test('F9 hot-compile syncs changed module classes into the war output directory', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-f9-hotwar-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const warDir = join(root, 'war-app')
+  const modDir = join(root, 'jingjia_HACF.action')
+  await mkdir(join(modDir, 'target', 'classes', 'com', 'demo'), { recursive: true })
+  await writeFile(join(modDir, 'target', 'classes', 'com', 'demo', 'OrderAction.class'), 'v2-classes')
+
+  const app = {
+    ...f9Project,
+    directory: warDir,
+    maven: {
+      ...f9Project.maven,
+      relatedModules: [
+        { name: 'jingjia_HACF.action', artifactId: 'jingjia_HACF.action', packaging: 'jar', directory: modDir },
+      ],
+      toolchain: { ...f9Toolchain },
+    },
+  }
+  const { runner, commands, processes } = fixture({
+    checkMavenLauncher: async () => {},
+    checkJavaHome: async () => {},
+    checkFileExists: async () => {},
+    async spawnTerminal(spec) {
+      const output = new PassThrough()
+      let exit
+      const done = new Promise(resolve => { exit = resolve })
+      const child = {
+        output, done, signals: 0, forced: 0,
+        exit(code) { output.end(); exit({ exitCode: code }) },
+        async signalForeground() { child.signals++; child.exit(130) },
+        async terminate() { child.forced++; child.exit(1) },
+      }
+      commands.push(spec)
+      processes.push(child)
+      if (spec.argv.includes('compile') || spec.argv.includes('install')) {
+        setImmediate(() => child.exit(0))
+      }
+      return child
+    },
+  })
+
+  const res = await runner.hotCompile(app, { mode: 'classes' })
+  assert.equal(res.compileState.status, 'ok')
+  const synced = await readFile(join(warDir, 'target', 'classes', 'com', 'demo', 'OrderAction.class'), 'utf8')
+  assert.equal(synced, 'v2-classes')
+  await runner.dispose()
+})
+
 test('F9 rechecks the auto-detected agent when the project uses a different JDK', async t => {
   const { jrebelDir, jdk32Dir, jdk64Dir, dll64, dll32 } = await jrebelFixture(t)
   const oldRebelHome = process.env.JREBEL_HOME
@@ -831,4 +887,609 @@ test('F9 rechecks the auto-detected agent when the project uses a different JDK'
   assert.equal(commands.length, 1)
   assert.ok(commands[0].env.MAVEN_OPTS.includes(`-agentpath:${dll32}`))
   assert.match(commands[0].env.MAVEN_OPTS, /-Xmx1024m/)
+})
+
+test('deploy-mode F9 packages the war, deploys it into the container webapps, and runs catalina.bat run', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-f9-deploy-run-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const tomcatHome = join(root, 'apache-tomcat-8.5')
+  await mkdir(join(tomcatHome, 'bin'), { recursive: true })
+  await mkdir(join(tomcatHome, 'conf'), { recursive: true })
+  await mkdir(join(tomcatHome, 'webapps'), { recursive: true })
+  await writeFile(join(tomcatHome, 'bin', 'catalina.bat'), '@echo off\r\n')
+  await writeFile(join(tomcatHome, 'conf', 'server.xml'),
+    '<Server><Service><Connector port="8009" protocol="AJP/1.3"/><Connector port="9090" protocol="HTTP/1.1"/></Service></Server>')
+  await writeFile(join(tomcatHome, 'webapps', 'EpointBid_JingJia.war'), 'old-war')
+
+  const warDir = join(root, 'EpointBid_JingJia')
+  await mkdir(join(warDir, 'target'), { recursive: true })
+  await writeFile(join(warDir, 'target', 'EpointBid_JingJia.war'), 'new-war')
+
+  const deployProject = {
+    ...f9Project,
+    directory: warDir,
+    runMode: 'deploy',
+    port: 8089,
+    contextPath: '/EpointBid_JingJia/',
+    url: 'http://localhost:8089/EpointBid_JingJia/',
+    maven: {
+      ...f9Project.maven,
+      runMode: 'deploy',
+      warFinalName: 'EpointBid_JingJia',
+      tomcatPortSource: 'property',
+      toolchain: { ...f9Toolchain },
+    },
+  }
+
+  const { runner, commands, processes } = fixture({
+    checkMavenLauncher: async () => {},
+    checkJavaHome: async () => {},
+    checkFileExists: async () => {},
+    async getEnvironment() {
+      return {
+        effective: {
+          f9: { external: { containerType: 'tomcat', containerHome: tomcatHome, startScript: '', deployDir: '' } },
+          defaults: { debugPort: 5005 },
+        },
+      }
+    },
+    async spawnTerminal(spec) {
+      const output = new PassThrough()
+      let exit
+      const done = new Promise(resolve => { exit = resolve })
+      const child = {
+        output, done, signals: 0, forced: 0,
+        exit(code) { output.end(); exit({ exitCode: code }) },
+        async signalForeground() { child.signals++; child.exit(130) },
+        async terminate() { child.forced++; child.exit(1) },
+      }
+      commands.push(spec)
+      processes.push(child)
+      if (spec.argv.includes('package')) {
+        setImmediate(() => child.exit(0))
+      }
+      return child
+    },
+  })
+
+  const runtime = await runner.start(deployProject, { debug: true, debugPort: 5007 })
+  assert.equal(runtime.error || '', '', '启动失败原因')
+  assert.equal(runtime.status, 'starting')
+  assert.equal(runtime.runMode, 'deploy')
+  assert.equal(commands.length, 2)
+
+  assert.equal(commands[0].cwd, warDir)
+  assert.ok(commands[0].argv.includes('package'))
+  assert.ok(commands[0].argv.includes('-DskipTests'))
+  assert.doesNotMatch(commands[0].env.MAVEN_OPTS || '', /jdwp|jrebel/i)
+
+  const launchArgv = commands[1].argv
+  assert.ok(launchArgv.at(-2).endsWith('catalina.bat'))
+  assert.equal(launchArgv.at(-1), 'run')
+  assert.equal(commands[1].cwd, warDir)
+  assert.equal(commands[1].env.JAVA_HOME, f9Toolchain.javaHome)
+  assert.equal(commands[1].env.CATALINA_HOME, tomcatHome)
+  assert.match(commands[1].env.CATALINA_OPTS, /address=127\.0\.0\.1:5007/)
+  assert.match(commands[1].env.JAVA_OPTS, /-Dfile\.encoding=UTF-8/)
+
+  const deployed = await readFile(join(tomcatHome, 'webapps', 'EpointBid_JingJia.war'), 'utf8')
+  assert.equal(deployed, 'new-war')
+
+  assert.equal(runner.status(deployProject.directory).port, 8089)
+  // 容器 server.xml 的 9090 与 pom 声明的 8089 不一致时应提示调整容器配置
+  assert.ok(runner.status(deployProject.directory, true).recentEvents.some(e => e.text.includes('不一致')))
+
+  processes[1].output.write('Listening for transport dt_socket at address: 5007\n')
+  assert.equal(runner.status(deployProject.directory).status, 'waiting-debugger')
+  processes[1].output.write('Deploying web application directory has finished\n')
+  processes[1].output.write('Server startup in [2418] milliseconds\n')
+  await tick()
+  const ready = runner.status(deployProject.directory)
+  assert.equal(ready.status, 'running')
+  assert.equal(ready.url, 'http://localhost:8089/EpointBid_JingJia/')
+
+  await assert.rejects(
+    runner.hotCompile(deployProject, { mode: 'classes' }),
+    /外部容器部署式工程暂不支持热编译/,
+  )
+
+  await runner.dispose()
+})
+
+test('deploy-mode F9 falls back to embedded tomcat7:run when no external container is configured', async () => {
+  const deployProject = {
+    ...f9Project,
+    directory: 'D:\\ws\\EpointBid_JingJia',
+    runMode: 'deploy',
+    port: 8089,
+    contextPath: '/EpointBid_JingJia/',
+    url: 'http://localhost:8089/EpointBid_JingJia/',
+    maven: {
+      ...f9Project.maven,
+      runMode: 'deploy',
+      tomcatPortSource: 'property',
+      toolchain: { ...f9Toolchain },
+    },
+  }
+  const { runner, commands } = fixture({
+    checkMavenLauncher: async () => {},
+    checkJavaHome: async () => {},
+    checkFileExists: async () => {},
+    async getEnvironment() {
+      return {
+        effective: {
+          f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } },
+          defaults: { debugPort: 5005 },
+        },
+      }
+    },
+  })
+  const runtime = await runner.start(deployProject, { debug: true, debugPort: 5007 })
+  assert.equal(runtime.status, 'starting')
+  assert.equal(commands.length, 1)
+  const argv = commands[0].argv
+  assert.ok(argv.includes('org.apache.tomcat.maven:tomcat7-maven-plugin:2.2:run'))
+  assert.ok(argv.includes('-Dmaven.tomcat.port=8089'))
+  // context path 必须去掉尾斜杠后传给 Tomcat 7（否则 context 注册异常导致 404）
+  assert.ok(argv.includes('-Dmaven.tomcat.path=/EpointBid_JingJia'))
+  assert.match(commands[0].env.MAVEN_OPTS, /address=127\.0\.0\.1:5007/)
+  assert.ok(runner.status(deployProject.directory).recentEvents.some(e => e.text.includes('以内嵌 Tomcat 7 直跑')))
+  await runner.dispose()
+})
+
+test('startMain runs exec:java on an independent run key with provided-scope classpath, war stays startable', async () => {
+  const mainProject = {
+    ...f9Project,
+    directory: 'D:\\ws\\EpointBid_JingJia',
+    runMode: 'deploy',
+    port: 8089,
+    maven: {
+      ...f9Project.maven,
+      runMode: 'deploy',
+      toolchain: { ...f9Toolchain },
+    },
+  }
+  const { runner, commands } = fixture({
+    checkMavenLauncher: async () => {},
+    checkJavaHome: async () => {},
+    checkFileExists: async () => {},
+    async getEnvironment() {
+      return {
+        effective: {
+          f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } },
+          defaults: { debugPort: 5005 },
+        },
+      }
+    },
+  })
+  const status = await runner.startMain(mainProject, {
+    mainClass: 'jingjiatest.action.JingJiaTestTool',
+    debug: true,
+    debugPort: 5007,
+    jrebel: false,
+  })
+  // main 进程无端口监听，markReady 快路径可能立即置为 running
+  assert.ok(status.status === 'starting' || status.status === 'running')
+  const argv = commands[0].argv
+  assert.ok(argv.includes('org.codehaus.mojo:exec-maven-plugin:3.1.0:java'))
+  assert.ok(argv.includes('-Dexec.mainClass=jingjiatest.action.JingJiaTestTool'))
+  // IDEA 的 Application 启动包含 provided 依赖（servlet-api 等），exec:java 需 classpathScope=compile 对齐
+  assert.ok(argv.includes('-Dexec.classpathScope=compile'))
+  assert.match(commands[0].env.MAVEN_OPTS, /address=127\.0\.0\.1:5007/)
+  // main 进程使用独立 run key（目录::main::主类全名）：war 工程槽位不被占用
+  assert.equal(runner.status(mainProject.directory).active, false)
+  const mainStatus = runner.listMainRuns(mainProject.directory)[0]
+  assert.equal(mainStatus.active, true)
+  assert.equal(mainStatus.mainRun, true)
+  assert.equal(mainStatus.mainClass, 'jingjiatest.action.JingJiaTestTool')
+  // war 仍可同时启动（第二条命令即 war 启动），main 进程不受影响
+  await runner.start(mainProject, { debug: false })
+  assert.equal(commands.length, 2)
+  assert.equal(runner.listMainRuns(mainProject.directory)[0].active, true)
+  await runner.dispose()
+})
+
+test('startMain debug port auto-increments when occupied', async () => {
+  const mainProject = {
+    ...f9Project,
+    directory: 'D:\\ws\\EpointBid_JingJia',
+    runMode: 'deploy',
+    port: 8089,
+    maven: { ...f9Project.maven, runMode: 'deploy', toolchain: { ...f9Toolchain } },
+  }
+  const { runner } = fixture({
+    portBusy: async port => port === 5005 || port === 5006,
+    checkMavenLauncher: async () => {},
+    checkJavaHome: async () => {},
+    checkFileExists: async () => {},
+    async getEnvironment() {
+      return {
+        effective: {
+          f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } },
+          defaults: { debugPort: 5005 },
+        },
+      }
+    },
+  })
+  await runner.startMain(mainProject, {
+    mainClass: 'jingjiatest.action.JingJiaTestTool',
+    debug: true,
+    debugPort: 5005,
+    jrebel: false,
+  })
+  const mainStatus = runner.listMainRuns(mainProject.directory, true)[0]
+  assert.equal(mainStatus.debugPort, 5007)
+  assert.ok(mainStatus.logs.some(line => line.includes('调试端口 5005 被占用，已自动改用 5007')))
+  await runner.dispose()
+})
+
+test('multiple main classes run concurrently on separate run keys and can be stopped individually', async () => {
+  const mainProject = {
+    ...f9Project,
+    directory: 'D:\\ws\\EpointBid_JingJia',
+    runMode: 'deploy',
+    port: 8089,
+    maven: { ...f9Project.maven, runMode: 'deploy', toolchain: { ...f9Toolchain } },
+  }
+  const { runner, commands } = fixture({
+    checkMavenLauncher: async () => {},
+    checkJavaHome: async () => {},
+    checkFileExists: async () => {},
+    async getEnvironment() {
+      return {
+        effective: {
+          f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } },
+          defaults: { debugPort: 5005 },
+        },
+      }
+    },
+  })
+  // 第一个 main 占 5005
+  await runner.startMain(mainProject, {
+    mainClass: 'standard.JingJiaTestTool',
+    debug: true,
+    debugPort: 5005,
+    jrebel: false,
+  })
+  // 第二个 main：调试端口被同工程其他 main 占用，自动顺延到 5006
+  await runner.startMain(mainProject, {
+    mainClass: 'standard.ItemBidJingJiaTestTool',
+    debug: true,
+    debugPort: 5005,
+    jrebel: false,
+  })
+  const mainRuns = runner.listMainRuns(mainProject.directory)
+  assert.equal(mainRuns.length, 2)
+  assert.deepEqual(mainRuns.map(runItem => runItem.debugPort).sort((a, b) => a - b), [5005, 5006])
+  assert.deepEqual(mainRuns.map(runItem => runItem.mainClass).sort(), [
+    'standard.ItemBidJingJiaTestTool',
+    'standard.JingJiaTestTool',
+  ])
+  // 按主类单独停止：只停 JingJiaTestTool
+  await runner.stopMain(mainProject.directory, 'standard.JingJiaTestTool')
+  const afterStop = runner.listMainRuns(mainProject.directory)
+  assert.equal(afterStop.find(runItem => runItem.mainClass === 'standard.JingJiaTestTool').active, false)
+  assert.equal(afterStop.find(runItem => runItem.mainClass === 'standard.ItemBidJingJiaTestTool').active, true)
+  // 不带主类：停掉剩余全部 main
+  await runner.stopMain(mainProject.directory)
+  assert.equal(runner.listMainRuns(mainProject.directory).every(runItem => !runItem.active), true)
+  assert.equal(commands.length, 2)
+  await runner.dispose()
+})
+
+test('startMain syncs related modules before exec:java so newly added classes resolve', async () => {
+  const mainProject = {
+    ...f9Project,
+    directory: 'D:\\ws\\EpointBid_JingJia',
+    runMode: 'deploy',
+    port: 8089,
+    maven: {
+      ...f9Project.maven,
+      runMode: 'deploy',
+      toolchain: { ...f9Toolchain },
+      relatedModules: [
+        { name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: 'D:\\ws\\jingjiatest.action' },
+      ],
+    },
+  }
+  const { runner, commands } = fixture({
+    checkMavenLauncher: async () => {},
+    checkJavaHome: async () => {},
+    checkFileExists: async () => {},
+    async spawnTerminal(spec) {
+      const output = new PassThrough()
+      let exit
+      const done = new Promise(resolve => { exit = resolve })
+      const child = {
+        output, done, signals: 0, forced: 0,
+        exit(exitCode) { output.end(); exit({ exitCode }) },
+        async signalForeground() { child.signals++; child.exit(130) },
+        async terminate() { child.forced++; child.exit(1) },
+      }
+      commands.push(spec)
+      if (spec.argv.includes('install')) {
+        setImmediate(() => child.exit(0))
+      }
+      return child
+    },
+    async getEnvironment() {
+      return {
+        effective: {
+          f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } },
+          defaults: { debugPort: 5005 },
+        },
+      }
+    },
+  })
+  const status = await runner.startMain(mainProject, {
+    mainClass: 'standard.JingJiaTestTool',
+    debug: false,
+    jrebel: false,
+  })
+  assert.ok(status.status === 'starting' || status.status === 'running')
+  // 第一条命令：同步 jingjiatest.action 模块（install 到本地仓库）
+  assert.equal(commands.length, 2)
+  assert.equal(commands[0].cwd, 'D:\\ws\\jingjiatest.action')
+  assert.ok(commands[0].argv.includes('install'))
+  assert.doesNotMatch(commands[0].env.MAVEN_OPTS || '', /jdwp|agentpath/)
+  // 第二条命令：exec:java 启动 main 类
+  assert.ok(commands[1].argv.includes('org.codehaus.mojo:exec-maven-plugin:3.1.0:java'))
+  assert.ok(commands[1].argv.includes('-Dexec.mainClass=standard.JingJiaTestTool'))
+  assert.ok(commands[1].argv.includes('-Dexec.classpathScope=compile'))
+  assert.match(commands[1].env.MAVEN_OPTS, /-Dfile\.encoding=UTF-8/)
+  await runner.dispose()
+})
+
+test('patchWarRebelXml adds related module dirs to the war rebel.xml and is idempotent', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-f10-rebel-'))
+  try {
+    const warClasses = join(dir, 'war-target-classes')
+    await mkdir(warClasses, { recursive: true })
+    await writeFile(join(warClasses, 'rebel.xml'),
+      '<?xml version="1.0" encoding="UTF-8"?>\n<application generated-by="intellij">\n\t<id>war</id>\n\t<classpath>\n\t\t<dir name="G:/ws/EpointBid_JingJia/target/classes"></dir>\n\t</classpath>\n</application>\n',
+      'utf8')
+    const modDir = join(dir, 'jingjia_HACF.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    const added = await patchWarRebelXml(warClasses, [
+      { name: 'jingjia_HACF.action', artifactId: 'jingjia_HACF.action', packaging: 'jar', directory: modDir },
+    ])
+    assert.ok(added >= 1)
+    const xml = await readFile(join(warClasses, 'rebel.xml'), 'utf8')
+    assert.ok(xml.includes('jingjia_HACF.action/target/classes'))
+    assert.ok(xml.includes('generated-by="intellij"'))
+    const again = await patchWarRebelXml(warClasses, [
+      { name: 'jingjia_HACF.action', artifactId: 'jingjia_HACF.action', packaging: 'jar', directory: modDir },
+    ])
+    assert.equal(again, 0)
+    // 无 rebel.xml 时生成最小配置（war 自身 + web 资源目录）
+    const emptyWarClasses = join(dir, 'empty-classes')
+    await mkdir(emptyWarClasses, { recursive: true })
+    const generated = await patchWarRebelXml(emptyWarClasses, [])
+    assert.ok(generated >= 1)
+    const generatedXml = await readFile(join(emptyWarClasses, 'rebel.xml'), 'utf8')
+    assert.ok(generatedXml.includes('<classpath>'))
+    assert.ok(generatedXml.includes('src/main/webapp'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('updatePackage installs selected modules and copies jars plus webapp resources into the dated output dir', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-updpkg-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjia_HACF.action')
+    const bizDir = join(base, 'jingjia_HACF.bizlogic')
+    await mkdir(join(warDir, 'src'), { recursive: true })
+    await mkdir(join(modDir, 'target'), { recursive: true })
+    await mkdir(join(modDir, 'src', 'main', 'webapp', 'bidjingjia'), { recursive: true })
+    await mkdir(join(bizDir, 'target'), { recursive: true })
+    await writeFile(join(modDir, 'target', 'jingjia_HACF.action-1.0.40.2-SNAPSHOT.jar'), 'action-jar', 'utf8')
+    await writeFile(join(bizDir, 'target', 'jingjia_HACF.bizlogic-1.0.40.2-SNAPSHOT.jar'), 'biz-jar', 'utf8')
+    await writeFile(join(modDir, 'src', 'main', 'webapp', 'bidjingjia', 'index.html'), '<html></html>', 'utf8')
+    const pkgProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      port: 8089,
+      runMode: 'deploy',
+      maven: { toolchain: { ...f9Toolchain }, relatedModules: [] },
+    }
+    const { runner, commands } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.signals++; child.exit(130) },
+          async terminate() { child.forced++; child.exit(1) },
+        }
+        commands.push(spec)
+        if (spec.argv.includes('install')) setImmediate(() => child.exit(0))
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const result = await runner.updatePackage(pkgProject, {
+      folderPath: base,
+      modules: [
+        { directory: bizDir, name: 'jingjia_HACF.bizlogic', packaging: 'jar' },
+        { directory: modDir, name: 'jingjia_HACF.action', packaging: 'jar' },
+      ],
+    })
+    // 两个模块各执行一次 install，且没有 war 打包命令
+    assert.equal(commands.length, 2)
+    assert.ok(commands[0].argv.includes('install'))
+    assert.equal(commands[0].cwd, bizDir)
+    assert.ok(commands.every(cmd => !cmd.argv.some(arg => String(arg).includes('tomcat7'))))
+    // 产物复制到 _docs/更新文档/yyyy-MM-dd
+    assert.ok(result.outputDir.includes(join('_docs', '更新文档')))
+    assert.equal(result.jars.length, 2)
+    assert.ok(result.jars.some(jar => jar.name.includes('jingjia_HACF.action')))
+    const jarExists = await readFile(result.jars.find(jar => jar.name.includes('jingjia_HACF.action')).path, 'utf8')
+    assert.equal(jarExists, 'action-jar')
+    assert.equal(result.webappFiles, 1)
+    const html = await readFile(join(result.outputDir, 'webapp', 'bidjingjia', 'index.html'), 'utf8')
+    assert.equal(html, '<html></html>')
+    // 日志写入该 war 工程的运行日志
+    const logs = runner.status(warDir, true).logs.join('\n')
+    assert.ok(logs.includes('[更新打包]'))
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('updatePackage copies checked project config files into a per-war folder and works with configs only', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-updcfg-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    await mkdir(join(warDir, 'src', 'main', 'resources'), { recursive: true })
+    await writeFile(join(warDir, 'src', 'main', 'resources', 'ztb.properties'), 'ztb.url=http://ztb.example.com\n', 'utf8')
+    await writeFile(join(warDir, 'src', 'main', 'resources', 'EpointSSOClient.properties'), 'sso.appId=demo\n', 'utf8')
+    const pkgProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      port: 8089,
+      runMode: 'deploy',
+      maven: { toolchain: { ...f9Toolchain }, relatedModules: [] },
+    }
+    const { runner, commands } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.signals++; child.exit(130) },
+          async terminate() { child.forced++; child.exit(1) },
+        }
+        commands.push(spec)
+        if (spec.argv.includes('install')) setImmediate(() => child.exit(0))
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    // 只勾配置文件，不打包任何模块：不应执行 maven，也应输出到 <war 名>/ 文件夹
+    const result = await runner.updatePackage(pkgProject, {
+      folderPath: base,
+      modules: [],
+      configs: ['ztb.properties', 'EpointSSOClient.properties'],
+    })
+    assert.equal(commands.length, 0)
+    assert.equal(result.jars.length, 0)
+    assert.equal(result.configFiles.length, 2)
+    const ztb = await readFile(join(result.outputDir, 'EpointBid_JingJia', 'ztb.properties'), 'utf8')
+    assert.match(ztb, /ztb\.url=http:\/\/ztb\.example\.com/)
+    const sso = await readFile(join(result.outputDir, 'EpointBid_JingJia', 'EpointSSOClient.properties'), 'utf8')
+    assert.match(sso, /sso\.appId=demo/)
+    // 日志记录配置文件复制
+    const logs = runner.status(warDir, true).logs.join('\n')
+    assert.ok(logs.includes('工程配置文件 2 个'))
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('updatePackage skips a checked config file that does not exist instead of failing', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-updcfg2-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    await mkdir(join(warDir, 'src', 'main', 'resources'), { recursive: true })
+    await writeFile(join(warDir, 'src', 'main', 'resources', 'ztb.properties'), 'ztb.url=http://ztb.example.com\n', 'utf8')
+    const pkgProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      port: 8089,
+      runMode: 'deploy',
+      maven: { toolchain: { ...f9Toolchain }, relatedModules: [] },
+    }
+    const { runner } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal() { throw new Error('must not spawn') },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const result = await runner.updatePackage(pkgProject, {
+      folderPath: base,
+      modules: [],
+      configs: ['ztb.properties', 'missing.properties'],
+    })
+    assert.equal(result.configFiles.length, 1)
+    assert.deepEqual(result.skippedConfigs, ['missing.properties'])
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('resolveDeployContainer falls back by container type and fails with an actionable message when no home is set', () => {  assert.deepEqual(resolveDeployContainer({ containerHome: 'D:\\tomcat' }), {
+    type: 'tomcat',
+    home: 'D:\\tomcat',
+    startScript: 'D:\\tomcat\\bin\\catalina.bat',
+    deployDir: 'D:\\tomcat\\webapps',
+  })
+  assert.equal(resolveDeployContainer(
+    { containerHome: 'D:\\tongweb' },
+    { containerType: 'tongweb', deployDir: 'D:\\tongweb\\applications' },
+  ).deployDir, 'D:\\tongweb\\applications')
+  assert.throws(() => resolveDeployContainer({}), /请在「环境配置 → F9 外部容器」填写/)
+  assert.throws(() => resolveDeployContainer({ containerHome: 'D:\\c', containerType: 'weblogic' }), /容器类型只支持/)
+})
+
+test('buildContainerEnv injects JDWP/JRebel into JAVA_OPTS and CATALINA_OPTS and preserves unrelated inherited options', async t => {
+  const { jdk64Dir, dll64 } = await jrebelFixture(t)
+  const oldJavaOpts = process.env.JAVA_OPTS
+  const oldCatalinaOpts = process.env.CATALINA_OPTS
+  const oldToolOptions = process.env.JAVA_TOOL_OPTIONS
+  process.env.JAVA_OPTS = '-Xms256m -javaagent:D:\\old\\jrebel.jar'
+  process.env.CATALINA_OPTS = '-Dcustom=1 -agentlib:jdwp=transport=dt_socket,server=y,address=9999'
+  process.env.JAVA_TOOL_OPTIONS = '-Dinherit.keep=1 -javaagent:D:\\legacy\\jrebel.jar'
+  try {
+    const env = buildContainerEnv({
+      type: 'tomcat',
+      home: 'D:\\tomcat',
+      javaHome: jdk64Dir,
+      debug: true,
+      debugPort: 5005,
+      jrebelJar: dll64,
+      jrebel: true,
+    })
+    assert.equal(env.CATALINA_HOME, 'D:\\tomcat')
+    assert.match(env.JAVA_OPTS, /-Xms256m/)
+    assert.ok(env.JAVA_OPTS.includes(`-agentpath:${dll64}`))
+    assert.doesNotMatch(env.JAVA_OPTS, /old-jrebel/)
+    assert.match(env.JAVA_OPTS, /address=127\.0\.0\.1:5005/)
+    assert.match(env.CATALINA_OPTS, /-Dcustom=1/)
+    assert.ok(env.CATALINA_OPTS.includes(`-agentpath:${dll64}`))
+    assert.doesNotMatch(env.CATALINA_OPTS, /address=9999/)
+    assert.equal(env.JAVA_TOOL_OPTIONS, '-Dinherit.keep=1')
+    assert.equal(env.JAVA_HOME, jdk64Dir)
+  } finally {
+    if (oldJavaOpts === undefined) delete process.env.JAVA_OPTS
+    else process.env.JAVA_OPTS = oldJavaOpts
+    if (oldCatalinaOpts === undefined) delete process.env.CATALINA_OPTS
+    else process.env.CATALINA_OPTS = oldCatalinaOpts
+    if (oldToolOptions === undefined) delete process.env.JAVA_TOOL_OPTIONS
+    else process.env.JAVA_TOOL_OPTIONS = oldToolOptions
+  }
 })

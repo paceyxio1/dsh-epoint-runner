@@ -544,3 +544,87 @@ test('envSummary missingItems includes affected app names when a required tool i
   assert.ok(yarnMissing)
   assert.ok(yarnMissing.apps.some(name => name.includes('legacy-yarn-web')))
 })
+
+test('update-package is a folder-level action that must not require body.project', async t => {
+  // 回归：/action 的通用前置工程解析曾把不带 project 的 update-package 请求
+  // 拦截为「工作区中未找到这个工程：undefined」，导致打包分支从未执行
+  const { dispatch } = await setup(t)
+  const postAction = dispatch('/api/f10-runner/action', 'POST')
+  const call = body => postAction(new Request('http://localhost/api/f10-runner/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+    body: JSON.stringify(body),
+  }))
+
+  const noItems = await call({ action: 'update-package', workspace: 'workspace-id', folderPath: 'whatever', items: [] })
+  assert.equal(noItems.status, 400)
+  const noItemsBody = await noItems.json()
+  assert.equal(noItemsBody.error, '请勾选要打包的模块工程')
+
+  const unmatched = await call({
+    action: 'update-package',
+    workspace: 'workspace-id',
+    folderPath: 'whatever',
+    items: [{ name: '不存在的工程', modules: [{ name: 'm1', packaging: 'jar' }] }],
+  })
+  assert.equal(unmatched.status, 400)
+  const unmatchedBody = await unmatched.json()
+  assert.equal(unmatchedBody.error, '没有可打包的模块工程')
+})
+
+test('/state waits briefly for a just-created session header to register its cwd', async t => {
+  // 回归：首次切换会话内「Epoint 运行」tab 时，会话 header 可能尚未注册 cwd，
+  // 服务端曾立即返回 404「打开一个有本地工作目录的 DSH 会话」，导致首屏误报连接失败
+  const project = await mkdtemp(join(tmpdir(), 'dsh-f10-session-'))
+  t.after(() => rm(project, { recursive: true, force: true }))
+  await mkdir(join(project, 'src', 'main', 'resources'), { recursive: true })
+  await writeFile(join(project, 'build.gradle.kts'), 'epointWebPackaging {\n  packageProfile.set("local-dev")\n}\n')
+  await writeFile(join(project, 'src', 'main', 'resources', 'jdbc.properties'), 'url=jdbc:mysql://127.0.0.1:3306/f10\n')
+
+  const routes = new Map()
+  let sessionLookups = 0
+  apply({
+    effect: callback => callback(),
+    connection: { fetch: { register: route => routes.set(route.path, { methods: new Set(route.methods), fetch: route.fetch }) } },
+    sessions: {
+      get: id => {
+        if (id !== 'fresh-session') return undefined
+        sessionLookups += 1
+        // 前两次查询 header 未就绪，第三次起返回 cwd（模拟会话注册延迟）
+        return sessionLookups >= 3 ? { header: { cwd: project } } : undefined
+      },
+    },
+    workspaceRegistry: { list: () => [], get: () => undefined },
+    subprocess: { spawnTerminal() { assert.fail('must not spawn process') } },
+  }, { storePath: join(project, 'folders.json') })
+
+  const state = routes.get('/api/f10-runner/state').fetch
+  const res = await state(new Request('http://localhost/api/f10-runner/state?session=fresh-session'))
+  assert.equal(res.status, 200)
+  const body = await res.json()
+  assert.equal(body.projects.length, 1)
+})
+
+test('open-folder validates the directory before spawning the file manager', async t => {
+  const { dispatch, project } = await setup(t)
+  const postAction = dispatch('/api/f10-runner/action', 'POST')
+  const call = body => postAction(new Request('http://localhost/api/f10-runner/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+    body: JSON.stringify(body),
+  }))
+
+  const emptyPath = await call({ action: 'open-folder', path: '   ' })
+  assert.equal(emptyPath.status, 400)
+
+  const missing = await call({ action: 'open-folder', path: join(project, 'no-such-dir') })
+  assert.equal(missing.status, 404)
+  assert.match((await missing.json()).error, /目录不存在/)
+})
+
+test('/state exposes the server plugin version for the sidebar badge', async t => {
+  const { dispatch } = await setup(t)
+  const state = dispatch('/api/f10-runner/state', 'GET')
+  const body = await (await state(new Request('http://localhost/api/f10-runner/state'))).json()
+  assert.match(body.version, /^\d+\.\d+\.\d+$/)
+})

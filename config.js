@@ -16,6 +16,7 @@ export const CONFIG_FILES = [
 export const F9_CONFIG_FILES = [
   { id: 'jdbc.properties', label: '数据库配置', relativePath: 'src/main/resources/jdbc.properties', sensitive: true },
   { id: 'epointframe.properties', label: '框架配置', relativePath: 'src/main/resources/epointframe.properties', sensitive: false },
+  { id: 'ztb.properties', label: 'ZTB 平台配置', relativePath: 'src/main/resources/ztb.properties', sensitive: true },
   { id: 'pom.xml', label: 'Maven / Tomcat 配置', relativePath: 'pom.xml', sensitive: false },
   { id: 'application.properties', label: '应用配置', relativePath: 'src/main/resources/application.properties', sensitive: false },
   { id: 'application-micro.properties', label: '微服务配置', relativePath: 'src/main/resources/application-micro.properties', sensitive: false },
