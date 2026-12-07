@@ -621,7 +621,7 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function Panel({ sessionId = '', updates }) {
+    function Panel({ sessionId = '', updates, sidebarRight = null }) {
       const initialPrefs = useMemo(() => (sessionId ? {} : readPrefs()), [sessionId])
       const [darkTheme, setDarkTheme] = useState(() => prefersDarkTheme(null))
       const [data, setData] = useState(null)
@@ -712,6 +712,8 @@ window.__ModuleLoader__.load({
       // 待在源码树中定位（reveal）的文件 id；打开/恢复文件时设置，定位成功或不可定位时清除
       const pendingRevealRef = useRef('')
       const dbgTreeRef = useRef(null)
+      // 调试页底部「运行日志」跟随滚动
+      const mainLogScrollRef = useRef(null)
       const srcDraftLines = useMemo(() => srcDraft.split('\n'), [srcDraft])
       const srcDirty = srcDraft !== srcOriginal
       const [sourceLoading, setSourceLoading] = useState(false)
@@ -748,6 +750,31 @@ window.__ModuleLoader__.load({
       const stateFailRef = useRef(0)
       // 模块包结构加载的自动重试标记：树刷新后只自动补载一次，避免刷新循环
       const moduleRetryRef = useRef(new Set())
+
+      // 会话内进入「Epoint 运行」tab：若右侧栏（Files 等）已展开则自动收起，
+      // 面板卸载（切回 Chat/Trajectory）时恢复之前的展开状态
+      useEffect(() => {
+        const api = sidebarRight
+        if (!api || typeof api.isExpanded !== 'function' || typeof api.toggleExpanded !== 'function') return
+        let weCollapsed = false
+        try {
+          if (api.isExpanded()) {
+            api.toggleExpanded()
+            weCollapsed = true
+          }
+        } catch {
+          return
+        }
+        return () => {
+          if (!weCollapsed) return
+          try {
+            // 用户在面板内自行展开过右侧栏时不强行收起
+            if (!api.isExpanded()) api.toggleExpanded()
+          } catch {
+            // 恢复失败不影响面板
+          }
+        }
+      }, [sidebarRight])
       const toastTimerRef = useRef(null)
 
       useEffect(() => {
@@ -892,6 +919,19 @@ window.__ModuleLoader__.load({
           : (data?.projects?.find(item => item.directory === project.directory)?.mainRuns) || []))
         : []
       const activeMainRuns = mainRunList.filter(item => item?.active)
+      // 调试页底部「运行日志」：当前文件的 main 进程日志（与外层该 main 的运行日志同源）
+      const thisMainRun = openSource?.fqcn
+        ? mainRunList.find(item => item?.mainClass === openSource.fqcn)
+        : mainRunList[0]
+      const mainLogLines = thisMainRun?.logs || []
+      const mainLogSignature = `${thisMainRun?.mainClass || ''}:${mainLogLines.length}:${mainLogLines.length ? mainLogLines[mainLogLines.length - 1].length : 0}`
+
+      // 「运行日志」tab 展开或有新日志时跟随滚动到底部
+      useEffect(() => {
+        if (!dbgBottomOpen || dbgBottomTab !== 'mainlog') return
+        const el = mainLogScrollRef.current
+        if (el) el.scrollTop = el.scrollHeight
+      }, [dbgBottomOpen, dbgBottomTab, mainLogSignature])
       const logs = [
         ...(runtime?.logs || []),
         ...mainRunList.flatMap(runItem => (runItem?.logs || []).length
@@ -1697,8 +1737,28 @@ window.__ModuleLoader__.load({
               content: srcDraft,
             }),
           })
-          showToast({ type: 'ok', title: '源码已保存', message: `已写回 ${openSource.relativePath}；点击「热编译」编译生效（挂载 JRebel 后免重启热更新）。` })
+          showToast({ type: 'ok', title: '源码已保存', message: `已写回 ${openSource.relativePath}，正在自动编译当前文件…` })
           setSrcOriginal(srcDraft)
+          // 保存后自动单文件热编译：javac 只编译当前 .java 到所属模块 target/classes，
+          // 挂载 JRebel 时由 JRebel 检测目录变化即时热更新，无需整模块打包
+          void debugAct('compile-file', {
+            moduleName: openSource.moduleName || '',
+            relativePath: openSource.relativePath,
+          }).then(res => {
+            const info = res?.compiled
+            if (info?.skipped) {
+              showToast({ type: 'ok', title: '上一次编译仍在进行', message: '已跳过本次自动编译，稍后可手动点「热编译」。' })
+              return
+            }
+            showToast({
+              type: 'ok',
+              title: '当前文件已编译',
+              message: `${info?.className || openSource.relativePath}（${info?.encoding || 'UTF-8'}，${info?.ms ?? '?'}ms）已输出到所属模块 target/classes${debugState?.connected ? '，JRebel 将自动热更新' : ''}。`,
+            })
+            triggerRefresh()
+          }).catch(error => {
+            showToast({ type: 'error', title: '单文件编译失败', message: error.message + '；可点「热编译」做整模块编译。' })
+          })
           // 保存后重新拉取会卸载重挂编辑器（scrollTop 归零），先记住位置，拉取完成后还原
           const keepScroll = editAreaRef.current
             ? { top: editAreaRef.current.scrollTop, left: editAreaRef.current.scrollLeft }
@@ -3292,20 +3352,28 @@ window.__ModuleLoader__.load({
                       title: '放弃未保存的修改，还原为磁盘内容',
                       onClick: () => { setSrcDraft(srcOriginal); setCodeMatchIdx(0) },
                     }, '还原') : null,
-                    openSource && !openSource.notFound ? h('button', {
-                      type: 'button', className: 'f10-mini-btn f10-mini-btn--start',
-                      disabled: srcSaving
-                        || mainRunList.some(runItem => runItem?.active && runItem.mainClass === openSource.fqcn)
-                        || !/\bpublic\s+static\s+void\s+main\s*\(/.test(srcDraft),
-                      title: mainRunList.some(runItem => runItem?.active && runItem.mainClass === openSource.fqcn)
-                        ? '该 main 类已在调试运行中，请在头部下拉里停止它'
-                        : (/\bpublic\s+static\s+void\s+main\s*\(/.test(srcDraft)
+                    openSource && !openSource.notFound ? (() => {
+                      // 该文件的 main 已在调试运行时，按钮切换为「停止」
+                      const thisMainRun = mainRunList.find(runItem => runItem?.active && runItem.mainClass === openSource.fqcn)
+                      const hasMain = /\bpublic\s+static\s+void\s+main\s*\(/.test(srcDraft)
+                      if (thisMainRun) {
+                        return h('button', {
+                          type: 'button', className: 'f10-mini-btn f10-mini-btn--stop',
+                          title: '停止该 main 调试进程（war 工程与其他 main 不受影响）',
+                          onClick: () => { void stopMainRun(openSource.fqcn, project) },
+                        }, icon('stop'), '停止')
+                      }
+                      return h('button', {
+                        type: 'button', className: 'f10-mini-btn f10-mini-btn--start',
+                        disabled: srcSaving || !hasMain,
+                        title: hasMain
                           ? '以 JRebel + Debug 模式独立启动该类 main 方法（可与其他 main 并行调试；不影响 war 工程启停）'
-                          : '该类未找到 public static void main 方法，无法独立启动'),
-                      onClick: () => {
-                        void debugAct('run-main', { mainClass: openSource.fqcn, syncModules: mainSyncInput }).then(() => triggerRefresh())
-                      },
-                    }, icon('play'), '调试') : null,
+                          : '该类未找到 public static void main 方法，无法独立启动',
+                        onClick: () => {
+                          void debugAct('run-main', { mainClass: openSource.fqcn, syncModules: mainSyncInput }).then(() => triggerRefresh())
+                        },
+                      }, icon('play'), '调试')
+                    })() : null,
                     openSource && !openSource.notFound && !codeSearchOpen ? h('button', {
                       type: 'button', className: 'f10-mini-btn f10-mini-btn--ghost',
                       title: '页内查找方法或文本 (Ctrl+F)',
@@ -3412,7 +3480,16 @@ window.__ModuleLoader__.load({
                         if (dbgBottomOpen && dbgBottomTab === 'console') setDbgBottomOpen(false)
                         else { setDbgBottomTab('console'); setDbgBottomOpen(true) }
                       },
-                    }, '控制台与快照')),
+                    }, '控制台与快照'),
+                    h('button', {
+                      type: 'button', role: 'tab', className: 'f10-dbg-subtab',
+                      'aria-selected': (dbgBottomOpen && dbgBottomTab === 'mainlog') ? 'true' : 'false',
+                      onClick: () => {
+                        if (dbgBottomOpen && dbgBottomTab === 'mainlog') setDbgBottomOpen(false)
+                        else { setDbgBottomTab('mainlog'); setDbgBottomOpen(true) }
+                      },
+                      title: `当前 main 进程的运行日志（${thisMainRun?.mainClass || '尚未启动'}），与外层该进程的「运行日志」同源`,
+                    }, `运行日志 (${mainLogLines.length})`)),
                   h('div', { className: 'f10-dbg-actions' },
                     appActive && runtime?.debug ? h('button', {
                       type: 'button', className: 'f10-btn f10-btn--sm',
@@ -3491,7 +3568,9 @@ window.__ModuleLoader__.load({
                           h('span', { className: 'f10-dbg-k' }, item.name),
                           h('span', { className: 'f10-dbg-v' }, item.value)))
                           : (!dbg.localsWarning ? h('span', { style: { color: 'var(--f10-faint)' } }, dbg.paused ? '当前栈帧无局部变量。' : '暂停在断点时在此对照显示参数与局部变量。') : null))))
-                    : (dbgBottomTab === 'breakpoints' ? h('div', { className: 'f10-dbg-scroll' },
+                    : (dbgBottomTab === 'mainlog' ? h('div', { className: 'f10-dbg-scroll f10-dbg-scroll--code', ref: mainLogScrollRef },
+                      mainLogLines.length ? mainLogLines.join('\n') : 'main 调试进程尚未启动或暂无日志；启动后这里与外层该进程的「运行日志」一致。')
+                      : (dbgBottomTab === 'breakpoints' ? h('div', { className: 'f10-dbg-scroll' },
                       bps.length ? bps.map(bp => h('div', {
                         key: bp.id,
                         style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' },
@@ -3538,7 +3617,7 @@ window.__ModuleLoader__.load({
                         h('div', { className: 'f10-dbg-scroll f10-dbg-scroll--code' },
                           inspectorLogTab === 'dump'
                             ? (dbg.lastThreadDump ? `${dbg.lastThreadDump.capturedAt || ''} (PID ${dbg.lastThreadDump.pid || '?'})\n${dbg.lastThreadDump.output || ''}` : '点击上方「线程快照」抓包。')
-                            : ((dbg.consoleLines || []).length ? dbg.consoleLines.join('\n') : '等待调试器输出…'))))) : null)))
+                            : ((dbg.consoleLines || []).length ? dbg.consoleLines.join('\n') : '等待调试器输出…')))))) : null)))
         } else {
           mainContent = h('div', { className: 'f10-main' },
             showSidebar ? h('div', { className: 'f10-mobile-bar' },
@@ -4710,7 +4789,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'sidebarRight'],
       apply(ctx) {
         const style = document.createElement('style')
         style.textContent = css
@@ -4718,6 +4797,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => () => style.remove())
 
         const updates = createUpdateStore()
+        const sidebarRight = ctx.sidebarRight || null
         ctx.effect(() => {
           const controller = new AbortController()
           const refresh = () => { void updates.refresh(controller.signal) }
@@ -4740,7 +4820,7 @@ window.__ModuleLoader__.load({
           name: 'conversation.view', id: 'f10-runner', order: 45, label: () => 'Epoint 运行',
         }, props => {
           const sessionId = props?.sessionId || props?.scope?.sessionId || ''
-          return h(Panel, { key: sessionId, sessionId, updates })
+          return h(Panel, { key: sessionId, sessionId, updates, sidebarRight })
         }))
       },
     }

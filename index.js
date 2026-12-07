@@ -1070,6 +1070,14 @@ export function apply(ctx, options = {}) {
       const saved = await writeSourceFile(project, body.moduleName || '', body.relativePath, body.content)
       return json({ saved, debug: debuggerManager.state(project.directory) })
     }
+    if (body?.action === 'compile-file') {
+      // 调试页保存后的单文件热编译：javac 只编译当前 .java，输出到所属模块 target/classes
+      const compiled = await runner.compileSingleFile(project, {
+        moduleName: body.moduleName || '',
+        relativePath: body.relativePath || '',
+      })
+      return json({ compiled, debug: debuggerManager.state(project.directory) })
+    }
     if (body?.action === 'thread-dump') {
       const res = await debuggerManager.threadDump(project, {
         port: body.port || runtime.debugPort || defaultDbgPort,

@@ -331,16 +331,45 @@ function rebelClasspathDirs(warClassesDir, relatedModules) {
     const norm = win32.normalize(dir).replace(/\\/g, '/').replace(/\/+$/, '')
     if (!wanted.some(existing => existing.toLowerCase() === norm.toLowerCase())) wanted.push(norm)
   }
-  pushDir(warClassesDir)
+  // 模块目录在前：war 的 target/classes 里可能残留同名旧类（IDEA 历史输出等），
+  // JRebel 按 rebel.xml 顺序解析类来源，模块目录优先才能让单文件热编译的新类生效
   for (const mod of (Array.isArray(relatedModules) ? relatedModules : [])) {
     if (!mod || mod.packaging === 'pom' || !mod.directory) continue
     pushDir(win32.join(mod.directory, 'target', 'classes'))
   }
+  pushDir(warClassesDir)
   return wanted
 }
 
 function rebelDirTags(dirs) {
   return dirs.map(dir => `\t\t<dir name="${dir}"></dir>`).join('\n')
+}
+
+/** 重排 rebel.xml 的 classpath dir 顺序：按 wantedOrder 把模块目录移到前面（其余保持相对顺序）；顺序已正确则原样返回 */
+function reorderRebelDirs(xml, wantedOrder) {
+  const segMatch = /<classpath>([\s\S]*?)<\/classpath>/i.exec(xml)
+  if (!segMatch) return xml
+  const segment = segMatch[1]
+  const tagMatches = segment.match(/<dir\s+name="[^"]+"\s*(?:\/>|>\s*<\/dir\s*>)/gi) || []
+  if (tagMatches.length < 2) return xml
+  const norm = p => String(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const wantedKeys = (wantedOrder || []).map(norm)
+  const ordered = []
+  const rest = []
+  for (const tag of tagMatches) {
+    const name = /name="([^"]+)"/i.exec(tag)?.[1] || ''
+    ;(wantedKeys.includes(norm(name)) ? ordered : rest).push(tag)
+  }
+  // 按模块声明顺序排模块目录，其余（war 自身等）保持相对顺序
+  ordered.sort((a, b) => {
+    const ai = wantedKeys.indexOf(norm(/name="([^"]+)"/i.exec(a)?.[1] || ''))
+    const bi = wantedKeys.indexOf(norm(/name="([^"]+)"/i.exec(b)?.[1] || ''))
+    return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi)
+  })
+  const reorderedTags = [...ordered, ...rest].map(tag => `\t\t${tag.trim()}`)
+  const currentTags = tagMatches.map(tag => `\t\t${tag.trim()}`)
+  if (currentTags.join('\n') === reorderedTags.join('\n')) return xml
+  return xml.replace(segMatch[0], `<classpath>\n${reorderedTags.join('\n')}\n\t</classpath>`)
 }
 
 /**
@@ -372,10 +401,15 @@ export async function patchWarRebelXml(warClassesDir, relatedModules = []) {
   }
   const lowerXml = xml.toLowerCase()
   const missing = wanted.filter(dir => !lowerXml.includes(`name="${dir.toLowerCase()}"`))
-  if (!missing.length || !xml.includes('</classpath>')) return 0
-  const patched = xml.replace('</classpath>', `${rebelDirTags(missing)}\n\t</classpath>`)
+  let patched = xml
+  if (missing.length && xml.includes('</classpath>')) {
+    patched = xml.replace('</classpath>', `${rebelDirTags(missing)}\n\t</classpath>`)
+  }
+  // 重排：模块目录必须排在 war 自身目录之前（war target/classes 可能残留同名旧类）
+  patched = reorderRebelDirs(patched, wanted)
+  if (patched === xml) return 0
   await writeFile(rebelPath, patched, 'utf8')
-  return missing.length
+  return missing.length || 1
 }
 
 export async function syncModuleClassesIntoWarOutput(warOutputDir, relatedModules = []) {
@@ -455,6 +489,11 @@ export function createRunner({
     ? checkLauncher
     : (launcher => checkExecutable(launcher))
   const runs = new Map()
+  // 单文件编译的第三方依赖 classpath 缓存（按 war 工程目录，30 分钟）
+  const depClasspathCache = new Map()
+  const DEP_CLASSPATH_TTL_MS = 30 * 60 * 1000
+  // 单文件编译互斥：同一文件 javac 进行中时跳过重复请求，避免并发写同一 class
+  const singleFileCompiling = new Set()
   let closed = false
 
   function logTag(run) {
@@ -1414,6 +1453,17 @@ export function createRunner({
           })
           const synced = await runMavenPrebuildSteps(run, steps, preEnv)
           if (!synced || run.controller.signal.aborted) return false
+          // war 的 target/classes 里可能残留同名旧类且在 exec:java classpath 中优先于仓库 jar：
+          // 把模块最新 class 同步进去，避免 exec:java 跑旧代码
+          try {
+            const syncedFiles = await syncModuleClassesIntoWarOutput(
+              win32.join(project.directory, 'target', 'classes'),
+              project.maven.relatedModules,
+            )
+            if (syncedFiles) append(run, `[F9] 已同步 ${syncedFiles} 个模块类文件到 war 的 target/classes`, false)
+          } catch {
+            // 同步失败不阻塞启动
+          }
         }
         // 等同 IDEA Application(Rebel Debug)：mvn -f <war pom> exec:java，
         // 工作目录默认为分支根（war 工程父目录），MAVEN_OPTS 注入 JDWP + JRebel
@@ -1490,6 +1540,13 @@ export function createRunner({
     }
 
     append(run, '[F9] 解析 war 依赖 classpath（dependency:build-classpath，不改打包产物）…', false)
+    // 确保 rebel.xml 的 classpath 目录顺序为模块优先：war target/classes 里的同名残留旧类
+    // 会抢占类加载（JRebel 按 rebel.xml 顺序解析），导致单文件热编译的新代码不生效
+    try {
+      await patchWarRebelXml(warClasses, project.maven?.relatedModules)
+    } catch {
+      // rebel.xml 补丁失败不阻塞启动（JRebel 仍可从 CLASSPATH 加载）
+    }
     const cpFile = win32.join(tmpdir(), `dsh-f10-main-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
     const cpHandle = await spawnTerminal({
       argv: buildMavenArguments({
@@ -1532,9 +1589,11 @@ export function createRunner({
       throw new Error('解析 war 依赖 classpath 失败（本地仓库可能缺少依赖 jar）。可勾选「启动前同步模块」执行一次完整同步（install 到本地仓库）后重试。')
     }
     const deps = (await readFile(cpFile, 'utf8')).replace(/\r?\n/g, '').trim()
+    // 类路径顺序：模块 target/classes 优先于 war 自身 target/classes——
+    // war 的 target/classes 里可能残留同名旧类，模块类必须能覆盖它
     const classpath = [
-      warClasses,
       ...jarModules.map(mod => win32.join(mod.directory, 'target', 'classes')),
+      warClasses,
       deps,
     ].filter(Boolean).join(';')
 
@@ -2149,6 +2208,145 @@ export function createRunner({
     }
   }
 
+  /**
+   * 调试页保存后的单文件热编译：javac 只编译当前 .java 文件输出到所属模块 target/classes，
+   * 不触发模块 jar/install。第三方依赖 classpath 按 war 解析并缓存（30 分钟），
+   * 编码先 UTF-8 失败自动 GBK 重试一次。JRebel 监听 target/classes 目录即热更新。
+   */
+  async function compileSingleFile(project, { moduleName = '', relativePath = '' } = {}) {
+    // 互斥包装：同一文件 javac 进行中时跳过重复触发
+    const compileKey = `${project.directory}::${moduleName}::${relativePath}`
+    if (singleFileCompiling.has(compileKey)) return { skipped: true, className: relativePath }
+    singleFileCompiling.add(compileKey)
+    try {
+      return await compileSingleFileInner(project, { moduleName, relativePath })
+    } finally {
+      singleFileCompiling.delete(compileKey)
+    }
+  }
+
+  async function compileSingleFileInner(project, { moduleName = '', relativePath = '' } = {}) {
+    if (closed) throw new Error('插件正在关闭')
+    if (!relativePath || !/\.java$/i.test(relativePath)) throw new Error('仅支持编译 .java 源文件')
+    const envSnap = await readEnvSnapshot()
+    const toolchain = resolveF9ToolchainOptions(project, {}, envSnap)
+
+    const wanted = String(moduleName || '').trim()
+    const warName = project.name || win32.basename(project.directory)
+    const mod = wanted && wanted !== warName
+      ? (project.maven?.relatedModules || []).find(m => m?.directory
+        && (m.name === wanted || m.artifactId === wanted
+          || String(m.name || '').toLowerCase() === wanted.toLowerCase()))
+      : { directory: project.directory, name: warName }
+    if (!mod?.directory) throw new Error(`未找到模块 ${moduleName} 的源码根目录`)
+
+    const sourceFile = win32.join(mod.directory, 'src', 'main', 'java', ...String(relativePath).split(/[\\/]/))
+    const sourceStat = await stat(sourceFile).catch(() => null)
+    if (!sourceStat?.isFile()) throw new Error('源文件不存在：' + sourceFile)
+    const classesDir = win32.join(mod.directory, 'target', 'classes')
+    await mkdir(classesDir, { recursive: true })
+
+    // 第三方依赖 classpath：按 war 解析并缓存，避免每次保存都跑 maven
+    const now = Date.now()
+    const cached = depClasspathCache.get(project.directory)
+    let deps = cached?.deps || ''
+    if (!deps || now - cached.at > DEP_CLASSPATH_TTL_MS) {
+      const cpFile = win32.join(tmpdir(), `dsh-f10-single-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
+      const cpHandle = await spawnTerminal({
+        argv: buildMavenArguments({
+          mavenBin: toolchain.mavenBin,
+          goals: ['-q', 'dependency:build-classpath'],
+          settings: toolchain.mavenSettings,
+          extraArgs: [
+            '-f', win32.join(project.directory, 'pom.xml'),
+            '-Dmdep.outputFile=' + cpFile,
+            '-Dmdep.pathSeparator=;',
+          ],
+        }),
+        cwd: project.directory,
+        env: buildMavenEnv({ javaHome: toolchain.javaHome, mavenBin: toolchain.mavenBin, jrebelJar: toolchain.jrebelJar, jrebel: false }),
+        rows: 40,
+        cols: 220,
+        terminalType: 'xterm-256color',
+        graceMs: stopGraceMs,
+      })
+      const cpOutcome = await cpHandle.done
+      if ((cpOutcome?.exitCode ?? 1) !== 0) {
+        throw new Error('解析依赖 classpath 失败（本地仓库可能缺少依赖 jar），请先执行一次模块同步')
+      }
+      deps = (await readFile(cpFile, 'utf8')).replace(/\r?\n/g, '').trim()
+      depClasspathCache.set(project.directory, { deps, at: now })
+    }
+
+    const classpath = [
+      win32.join(project.directory, 'target', 'classes'),
+      ...(project.maven?.relatedModules || []).filter(m => m?.directory).map(m => win32.join(m.directory, 'target', 'classes')),
+      deps,
+    ].filter(Boolean).join(';')
+    const javacExe = toolchain.javaHome ? win32.join(toolchain.javaHome, 'bin', 'javac.exe') : 'javac.exe'
+    // classpath 走 CLASSPATH 环境变量：Epoint 依赖 jar 多，-cp 命令行会超出 cmd 8191 字符上限
+    const env = {
+      ...(toolchain.javaHome ? { JAVA_HOME: toolchain.javaHome } : {}),
+      CLASSPATH: classpath,
+    }
+    const startedAt = Date.now()
+
+    const runOnce = async encoding => {
+      const handle = await spawnTerminal({
+        argv: [javacExe, '-encoding', encoding, '-d', classesDir, sourceFile],
+        cwd: mod.directory,
+        env,
+        rows: 40,
+        cols: 220,
+        terminalType: 'xterm-256color',
+        graceMs: stopGraceMs,
+      })
+      let tail = ''
+      const lines = []
+      const flush = () => {
+        if (tail) lines.push(tail)
+        tail = ''
+      }
+      handle.output.setEncoding('utf8')
+      handle.output.on('data', chunk => {
+        const parts = (tail + chunk).split(/\r?\n/)
+        tail = parts.pop()
+        for (const line of parts) if (line.trim()) lines.push(line)
+        if (tail.length > MAX_LINE_LENGTH) flush()
+      })
+      handle.output.once('end', flush)
+      const outcome = await handle.done
+      flush()
+      return { exitCode: outcome?.exitCode ?? 1, lines: lines.slice(-40) }
+    }
+
+    let attempt = await runOnce('UTF-8')
+    let encoding = 'UTF-8'
+    if (attempt.exitCode !== 0) {
+      // Epoint 部分老工程源码是 GBK：UTF-8 失败自动按 GBK 重试一次
+      attempt = await runOnce('GBK')
+      encoding = 'GBK'
+    }
+    if (attempt.exitCode !== 0) {
+      if (!attempt.lines.length) {
+        throw new Error('javac 编译失败：进程无输出（请检查「环境配置」中 F9 的 JDK 路径是否正确，javac.exe 是否存在）')
+      }
+      const detail = attempt.lines.join('；')
+      throw new Error(`javac 编译失败：${detail.slice(0, 600)}`)
+    }
+
+    const relativeSlash = String(relativePath).replace(/\\/g, '/')
+    const className = `${relativeSlash.slice(0, -'.java'.length).replace(/\//g, '.')}`
+    const ms = Date.now() - startedAt
+    // 编译结果写入该工程活跃的 main 调试运行日志（存在时），便于在调试页查看
+    for (const [, runItem] of runs.entries()) {
+      if (runItem?.mainRun && runItem.active && runItem.project?.directory === project.directory) {
+        append(runItem, `[单文件编译] ${className}（${encoding}，${ms}ms）→ ${classesDir}`, false)
+        recordEvent(runItem, 'ok', `单文件编译完成：${className}`)
+      }
+    }
+    return { className, encoding, ms }
+  }
   async function terminateActiveHandle(handle) {
     if (!handle) return
     const signalled = await within(handle.signalForeground('SIGINT').then(() => true, () => false), stopGraceMs)
@@ -2296,6 +2494,7 @@ export function createRunner({
     restart,
     restartFrontend,
     hotCompile,
+    compileSingleFile,
     clearLogs,
     list,
     async dispose() {

@@ -1324,6 +1324,87 @@ test('startMain defaults to a direct java launch without packaging any module', 
   }
 })
 
+test('compileSingleFile runs javac for the edited file only and caches dependency classpath', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-singlefile-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    const classesDir = join(modDir, 'target', 'classes')
+    await mkdir(classesDir, { recursive: true })
+    const relPath = 'standard/JingJiaTestTool.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'JingJiaTestTool.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, 'package standard;\npublic class JingJiaTestTool { public static void main(String[] a) {} }\n', 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    const { runner, commands } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.signals++; child.exit(130) },
+          async terminate() { child.forced++; child.exit(1) },
+        }
+        commands.push(spec)
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar', 'utf8')
+          setImmediate(() => child.exit(0))
+        } else if (spec.argv.some(arg => /javac\.exe$/i.test(String(arg)))) {
+          // javac：真实写一个 class 文件到 -d 目录，模拟编译产物
+          const dArg = spec.argv.find(arg => String(arg).startsWith('-d') === false && false) || ''
+          const outDir = spec.argv[spec.argv.indexOf('-d') + 1]
+          if (outDir) await mkdir(join(outDir, 'standard'), { recursive: true })
+          if (outDir) await writeFile(join(outDir, 'standard', 'JingJiaTestTool.class'), 'class', 'utf8')
+          setImmediate(() => child.exit(0))
+        } else {
+          setImmediate(() => child.exit(0))
+        }
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const result = await runner.compileSingleFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(result.className, 'standard.JingJiaTestTool')
+    assert.ok(result.ms >= 0)
+    // 两次 spawn：一次 dependency:build-classpath（解析 war 依赖）+ 一次 javac（单文件）
+    assert.equal(commands.length, 2)
+    assert.ok(commands[0].argv.includes('dependency:build-classpath'))
+    const javacSpec = commands[1]
+    const javacArg = javacSpec.argv.find(arg => /javac\.exe$/i.test(String(arg)))
+    assert.ok(javacArg)
+    assert.ok(javacArg === join(f9Toolchain.javaHome, 'bin', 'javac.exe'))
+    assert.ok(javacSpec.argv.includes('-encoding'))
+    assert.ok(javacSpec.argv.includes(sourceFile))
+    // classpath 走 CLASSPATH 环境变量（避免 cmd 8191 命令行长度上限），argv 不再带 -cp
+    assert.ok(javacSpec.env.CLASSPATH.includes(join(modDir, 'target', 'classes')))
+    assert.ok(javacSpec.env.CLASSPATH.includes('frame.jar'))
+    assert.ok(!javacSpec.argv.includes('-cp'))
+    // 第二次编译：依赖 classpath 命中缓存，只跑 javac
+    const before = commands.length
+    await runner.compileSingleFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(commands.length - before, 1)
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
 test('patchWarRebelXml adds related module dirs to the war rebel.xml and is idempotent', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-f10-rebel-'))
   try {
@@ -1341,6 +1422,10 @@ test('patchWarRebelXml adds related module dirs to the war rebel.xml and is idem
     const xml = await readFile(join(warClasses, 'rebel.xml'), 'utf8')
     assert.ok(xml.includes('jingjia_HACF.action/target/classes'))
     assert.ok(xml.includes('generated-by="intellij"'))
+    // 模块目录必须排在 war 自身目录之前：war target/classes 里的同名残留旧类不能抢占类加载
+    const modPos = xml.indexOf('jingjia_HACF.action/target/classes')
+    const warPos = xml.indexOf('G:/ws/EpointBid_JingJia/target/classes')
+    assert.ok(modPos !== -1 && warPos !== -1 && modPos < warPos)
     const again = await patchWarRebelXml(warClasses, [
       { name: 'jingjia_HACF.action', artifactId: 'jingjia_HACF.action', packaging: 'jar', directory: modDir },
     ])
