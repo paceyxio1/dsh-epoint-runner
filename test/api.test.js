@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { PassThrough } from 'node:stream'
 import { tmpdir } from 'node:os'
@@ -257,7 +257,9 @@ test('folders API add/remove/restore, stop-folder, and frontend config work clea
   assert.equal(okAdd.status, 200)
   const st2 = await (await call('/api/f10-runner/state', 'GET')).json()
   assert.equal(st2.folders.length, 2)
-  assert.ok(st2.projects.some(p => p.directory.toLowerCase() === extraDir.toLowerCase() || p.name === 'kiosk'))
+  // Windows 上 mkdtemp 返回 8.3 短路径，服务端 realpath 后登记的是长路径，按真实路径断言
+  const realExtraDir = await realpath(extraDir)
+  assert.ok(st2.projects.some(p => p.directory.toLowerCase() === realExtraDir.toLowerCase() || p.name === 'kiosk'))
 
   // 测试 frontend /config 读取与修改 BACKEND_SERVER_URL
   const kioskProj = st2.projects.find(p => p.framework === 'frontend' && p.port === 5179)

@@ -558,8 +558,9 @@ export function apply(ctx, options = {}) {
           await runner.stop(item.directory)
           stoppedCount++
         }
-        if (item.framework !== 'frontend' && runner.statusMain(item.directory).active) {
-          // 文件夹全停时同样停掉独立的 main 调试进程
+        if (item.framework !== 'frontend' && runner.listMainRuns(item.directory).some(runItem => runItem?.active)) {
+          // 文件夹全停时同样停掉独立的 main 调试进程（stopMain 不带主类 = 停该工程全部 main）
+          await debuggerManager.detach(item.directory)
           await runner.stopMain(item.directory)
           stoppedCount++
         }
