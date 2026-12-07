@@ -56,6 +56,8 @@ function uniquePaths(list) {
 
 export function apply(ctx, options = {}) {
   const projectCache = new Map()
+  // 同一工作区的并发扫描去重：缓存过期后只触发一次扫描，避免轮询并发全量重扫
+  const inflightScans = new Map()
   const storeFile = options.storePath || process.env.DSH_F10_RUNNER_STORE || join(homedir(), '.dsh-f10-runner', 'folders.json')
   const settingsFile = options.settingsPath || process.env.DSH_F10_RUNNER_SETTINGS || join(dirname(storeFile), 'settings.json')
   const settingsStore = createSettingsStore({ filePath: settingsFile, env: options.env || process.env })
@@ -205,10 +207,21 @@ export function apply(ctx, options = {}) {
     if (!forceRefresh && cached && now - cached.scannedAt < CACHE_TTL_MS) {
       return cached.projects
     }
-    const envContext = await settingsStore.inspect({ forceRefresh })
-    const projects = await discoverProjects(cwd, { envContext })
-    projectCache.set(cwd, { projects, scannedAt: now })
-    return projects
+    let inflight = inflightScans.get(cwd)
+    if (!inflight) {
+      inflight = (async () => {
+        const envContext = await settingsStore.inspect({ forceRefresh })
+        const projects = await discoverProjects(cwd, { envContext })
+        projectCache.set(cwd, { projects, scannedAt: Date.now() })
+        return projects
+      })().finally(() => inflightScans.delete(cwd))
+      inflightScans.set(cwd, inflight)
+    }
+    if (!forceRefresh && cached) {
+      // 缓存已过期但重扫尚未完成：先返回上次完整结果，避免暴露扫描中间态
+      return cached.projects
+    }
+    return inflight
   }
 
   function isProjectActive(project) {

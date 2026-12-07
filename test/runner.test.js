@@ -1067,6 +1067,7 @@ test('startMain runs exec:java on an independent run key with provided-scope cla
     debug: true,
     debugPort: 5007,
     jrebel: false,
+    syncModules: true,
   })
   // main 进程无端口监听，markReady 快路径可能立即置为 running
   assert.ok(status.status === 'starting' || status.status === 'running')
@@ -1116,6 +1117,7 @@ test('startMain debug port auto-increments when occupied', async () => {
     debug: true,
     debugPort: 5005,
     jrebel: false,
+    syncModules: true,
   })
   const mainStatus = runner.listMainRuns(mainProject.directory, true)[0]
   assert.equal(mainStatus.debugPort, 5007)
@@ -1150,6 +1152,7 @@ test('multiple main classes run concurrently on separate run keys and can be sto
     debug: true,
     debugPort: 5005,
     jrebel: false,
+    syncModules: true,
   })
   // 第二个 main：调试端口被同工程其他 main 占用，自动顺延到 5006
   await runner.startMain(mainProject, {
@@ -1157,6 +1160,7 @@ test('multiple main classes run concurrently on separate run keys and can be sto
     debug: true,
     debugPort: 5005,
     jrebel: false,
+    syncModules: true,
   })
   const mainRuns = runner.listMainRuns(mainProject.directory)
   assert.equal(mainRuns.length, 2)
@@ -1225,6 +1229,7 @@ test('startMain syncs related modules before exec:java so newly added classes re
     mainClass: 'standard.JingJiaTestTool',
     debug: false,
     jrebel: false,
+    syncModules: true,
   })
   assert.ok(status.status === 'starting' || status.status === 'running')
   // 第一条命令：同步 jingjiatest.action 模块（install 到本地仓库）
@@ -1238,6 +1243,85 @@ test('startMain syncs related modules before exec:java so newly added classes re
   assert.ok(commands[1].argv.includes('-Dexec.classpathScope=compile'))
   assert.match(commands[1].env.MAVEN_OPTS, /-Dfile\.encoding=UTF-8/)
   await runner.dispose()
+})
+
+test('startMain defaults to a direct java launch without packaging any module', async () => {
+  // 默认（不勾选完整同步）：不 install/jar 任何模块，直接 java 启动，
+  // 类路径 = war/模块 target/classes + dependency:build-classpath 解析的仓库依赖
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-maindir-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(warDir, 'target', 'classes'), { recursive: true })
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      port: 8089,
+      runMode: 'deploy',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    const { runner, commands } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.signals++; child.exit(130) },
+          async terminate() { child.forced++; child.exit(1) },
+        }
+        commands.push(spec)
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          // 模拟 build-classpath：把第三方依赖写入输出文件
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar;D:/.m2/repo/netty/netty.jar', 'utf8')
+        }
+        setImmediate(() => child.exit(0))
+        return child
+      },
+      async getEnvironment() {
+        return {
+          effective: {
+            f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } },
+            defaults: { debugPort: 5005 },
+          },
+        }
+      },
+    })
+    const status = await runner.startMain(mainProject, {
+      mainClass: 'standard.JingJiaTestTool',
+      debug: true,
+      debugPort: 5007,
+      jrebel: false,
+    })
+    assert.ok(status.status === 'starting' || status.status === 'running')
+    // 两条命令：build-classpath（解析依赖）+ 直接 java 启动，没有任何 install / jar 打包
+    assert.equal(commands.length, 2)
+    assert.ok(commands[0].argv.includes('dependency:build-classpath'))
+    assert.ok(commands.every(cmd => !cmd.argv.includes('install')))
+    // java 进程：类路径 = war classes + 模块 classes + 仓库依赖，走 CLASSPATH 环境变量
+    const javaSpec = commands[1]
+    assert.ok(/java\.exe$/.test(javaSpec.argv[0]))
+    assert.equal(javaSpec.argv[javaSpec.argv.length - 1], 'standard.JingJiaTestTool')
+    assert.ok(javaSpec.argv.some(arg => /-agentlib:jdwp=transport=dt_socket,server=y,suspend=[yn],address=127\.0\.0\.1:5007/.test(String(arg))))
+    assert.ok(javaSpec.env.CLASSPATH.includes(join(warDir, 'target', 'classes')))
+    assert.ok(javaSpec.env.CLASSPATH.includes(join(modDir, 'target', 'classes')))
+    assert.ok(javaSpec.env.CLASSPATH.includes('frame.jar'))
+    assert.ok(!('MAVEN_OPTS' in javaSpec.env) || !/agentpath|jdwp/.test(javaSpec.env.MAVEN_OPTS || ''))
+    assert.equal(runner.listMainRuns(warDir)[0].active, true)
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
 })
 
 test('patchWarRebelXml adds related module dirs to the war rebel.xml and is idempotent', async () => {

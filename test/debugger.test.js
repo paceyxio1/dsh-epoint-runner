@@ -441,4 +441,18 @@ test('listSourceTree skips empty modules for initialModule and groups packages l
   const emptyTree = await listSourceTree(project, 'empty-web')
   assert.equal(emptyTree.fileCount, 0)
   assert.deepEqual(emptyTree.packages, [])
+
+  // 树快照与当前工程对象不一致时（模块已不在 relatedModules）：明确上报缺失 + 大小写宽松匹配
+  const staleProject = {
+    framework: 'f9',
+    directory: emptyWeb,
+    name: 'empty-web',
+    maven: { relatedModules: [] },
+  }
+  const missingTree = await listSourceTree(staleProject, 'biz-action')
+  assert.equal(missingTree.moduleMissing, true)
+  assert.deepEqual(missingTree.availableModules, ['empty-web'])
+  const caseTree = await listSourceTree(staleProject, 'EMPTY-WEB')
+  assert.equal(caseTree.moduleMissing, undefined)
+  assert.equal(caseTree.fileCount, 0)
 })

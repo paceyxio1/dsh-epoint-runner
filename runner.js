@@ -1303,6 +1303,11 @@ export function createRunner({
     return startFrontendSpec(project, spec, { port })
   }
 
+  async function dirExists(path) {
+    const info = await stat(path).catch(() => null)
+    return Boolean(info?.isDirectory())
+  }
+
   async function startMain(project, opts = {}) {
     if (closed) throw new Error('插件正在关闭')
     const envSnap = await readEnvSnapshot()
@@ -1312,7 +1317,9 @@ export function createRunner({
       debugSuspend = false,
       debugPort = envSnap?.effective?.defaults?.debugPort || DEFAULT_DEBUG_PORT,
       jrebel = true,
-      syncModules = true,
+      // 默认不同步（IDEA 式直接 java 启动，类路径 = 各工程 target/classes + 仓库依赖，不打包）；
+      // 勾选「启动前同步模块」时走 exec:java 完整路径（install 模块 jar 到本地仓库）
+      syncModules = false,
       javaHome = '',
       mavenBin = '',
       mavenSettings = '',
@@ -1370,7 +1377,7 @@ export function createRunner({
       selectedProfile: '',
       effectiveProfile: '',
       mainClass,
-      syncModules: syncModules !== false,
+      syncModules: Boolean(syncModules),
       jrebel: Boolean(jrebel),
       gradleLauncher: '',
       toolchainOverrides: { javaHome, mavenBin, mavenSettings, jrebelJar },
@@ -1393,52 +1400,156 @@ export function createRunner({
     }
 
     run.launch = launch(run, async () => {
-      // exec:java 的 classpath 来自本地仓库的模块 jar：先同步关联模块（install），
-      // 否则模块里新增/改动的类（如 standard.JingJiaTestTool）会报 ClassNotFoundException
-      if (run.syncModules && (project.maven?.relatedModules?.length > 0)) {
-        recordEvent(run, 'info', `正在同步 ${project.maven.relatedModules.length} 个源码模块…`)
-        const steps = buildF9PrebuildSteps(project, toolchain.mavenSettings, toolchain.mavenBin)
-        const preEnv = buildMavenEnv({
-          javaHome: toolchain.javaHome,
-          mavenBin: toolchain.mavenBin,
-          jrebelJar: toolchain.jrebelJar,
-          jrebel: false,
-        })
-        const synced = await runMavenPrebuildSteps(run, steps, preEnv)
-        if (!synced || run.controller.signal.aborted) return false
+      if (run.syncModules) {
+        // 完整同步：install 模块 jar 到本地仓库后走 exec:java（classpath 从仓库 jar 解析）；
+        // 模块里新增/改动的类（如 standard.JingJiaTestTool）需要这一步才能被 exec:java 解析到
+        if (project.maven?.relatedModules?.length > 0) {
+          recordEvent(run, 'info', `正在同步 ${project.maven.relatedModules.length} 个源码模块（install）…`)
+          const steps = buildF9PrebuildSteps(project, toolchain.mavenSettings, toolchain.mavenBin)
+          const preEnv = buildMavenEnv({
+            javaHome: toolchain.javaHome,
+            mavenBin: toolchain.mavenBin,
+            jrebelJar: toolchain.jrebelJar,
+            jrebel: false,
+          })
+          const synced = await runMavenPrebuildSteps(run, steps, preEnv)
+          if (!synced || run.controller.signal.aborted) return false
+        }
+        // 等同 IDEA Application(Rebel Debug)：mvn -f <war pom> exec:java，
+        // 工作目录默认为分支根（war 工程父目录），MAVEN_OPTS 注入 JDWP + JRebel
+        const extraArgs = [
+          '-f', win32.join(project.directory, 'pom.xml'),
+          '-Dexec.mainClass=' + mainClass,
+          '-Dexec.cleanupDaemonThreads=false',
+          // IDEA 的 Application 启动会把 provided 依赖（如 war 里的 servlet-api）放进 classpath，
+          // exec:java 默认只含 compile+runtime，推送/HTTP 工具类会报 NoClassDefFoundError，
+          // 这里用 classpathScope=compile（compile+provided+system）对齐 IDEA 行为
+          '-Dexec.classpathScope=compile',
+        ]
+        if (programArgs) extraArgs.push('-Dexec.args=' + programArgs)
+        return {
+          argv: buildMavenArguments({
+            mavenBin: toolchain.mavenBin,
+            goals: ['org.codehaus.mojo:exec-maven-plugin:3.1.0:java'],
+            settings: toolchain.mavenSettings,
+            extraArgs,
+          }),
+          env: buildMavenEnv({
+            javaHome: toolchain.javaHome,
+            mavenBin: toolchain.mavenBin,
+            debug: run.debug,
+            debugPort: run.debugPort,
+            debugSuspend: run.debugSuspend,
+            jrebelJar: toolchain.jrebelJar,
+            jrebel: run.jrebel,
+          }),
+        }
       }
-      // 等同 IDEA Application(Rebel Debug)：mvn -f <war pom> exec:java，
-      // 工作目录默认为分支根（war 工程父目录），MAVEN_OPTS 注入 JDWP + JRebel
-      const extraArgs = [
-        '-f', win32.join(project.directory, 'pom.xml'),
-        '-Dexec.mainClass=' + mainClass,
-        '-Dexec.cleanupDaemonThreads=false',
-        // IDEA 的 Application 启动会把 provided 依赖（如 war 里的 servlet-api）放进 classpath，
-        // exec:java 默认只含 compile+runtime，推送/HTTP 工具类会报 NoClassDefFoundError，
-        // 这里用 classpathScope=compile（compile+provided+system）对齐 IDEA 行为
-        '-Dexec.classpathScope=compile',
-      ]
-      if (programArgs) extraArgs.push('-Dexec.args=' + programArgs)
-      return {
-        argv: buildMavenArguments({
-          mavenBin: toolchain.mavenBin,
-          goals: ['org.codehaus.mojo:exec-maven-plugin:3.1.0:java'],
-          settings: toolchain.mavenSettings,
-          extraArgs,
-        }),
-        env: buildMavenEnv({
-          javaHome: toolchain.javaHome,
-          mavenBin: toolchain.mavenBin,
-          debug: run.debug,
-          debugPort: run.debugPort,
-          debugSuspend: run.debugSuspend,
-          jrebelJar: toolchain.jrebelJar,
-          jrebel: run.jrebel,
-        }),
-      }
+      // 默认：IDEA 式直接启动 java 进程——类路径 = war/各模块 target/classes + 仓库依赖 jar，
+      // 只编译缺失的 target/classes，不 jar、不 install，启动一个 main 不再触发模块打包
+      return buildMainDirectLaunchArgs(run, project, toolchain, mainClass, programArgs)
     })
     await run.launch
     return listMainRuns(project.directory, true)[0] || formatStatus(null, true, 'backend')
+  }
+
+  /**
+   * main 调试的 IDEA 式直接启动：
+   * 1) war 或模块缺 target/classes 时先编译一次（增量，之后启动零编译）；
+   * 2) dependency:build-classpath 解析 war 的第三方依赖（与 exec:java classpathScope=compile 同语义）；
+   * 3) 直接 spawn java：类路径 = war/classes + 各模块/classes + 仓库依赖 jar，
+   *    走 CLASSPATH 环境变量避免 Windows 命令行长度限制，JDWP/JRebel 直接参数注入。
+   * 全程不 jar、不 install——启动 main 不再触发模块打包。
+   */
+  async function buildMainDirectLaunchArgs(run, project, toolchain, mainClass, programArgs) {
+    const warClasses = win32.join(project.directory, 'target', 'classes')
+    const jarModules = (project.maven?.relatedModules || []).filter(mod => mod?.directory && mod.packaging !== 'pom')
+    const pending = []
+    if (!(await dirExists(warClasses))) {
+      pending.push({ directory: project.directory, label: project.name || win32.basename(project.directory) })
+    }
+    for (const mod of jarModules) {
+      if (!(await dirExists(win32.join(mod.directory, 'target', 'classes')))) {
+        pending.push({ directory: mod.directory, label: mod.artifactId || mod.name || win32.basename(mod.directory) })
+      }
+    }
+    if (pending.length) {
+      recordEvent(run, 'info', `首次启动：编译 ${pending.length} 个缺少 target/classes 的工程（之后启动零编译）…`)
+      const preEnv = buildMavenEnv({
+        javaHome: toolchain.javaHome,
+        mavenBin: toolchain.mavenBin,
+        jrebelJar: toolchain.jrebelJar,
+        jrebel: false,
+      })
+      const compiled = await runMavenPrebuildSteps(run, pending.map(item => ({
+        cwd: item.directory,
+        label: item.label,
+        argv: buildMavenArguments({ mavenBin: toolchain.mavenBin, goals: ['compile'], settings: toolchain.mavenSettings }),
+      })), preEnv)
+      if (!compiled || run.controller.signal.aborted) return null
+    }
+
+    append(run, '[F9] 解析 war 依赖 classpath（dependency:build-classpath，不改打包产物）…', false)
+    const cpFile = win32.join(tmpdir(), `dsh-f10-main-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
+    const cpHandle = await spawnTerminal({
+      argv: buildMavenArguments({
+        mavenBin: toolchain.mavenBin,
+        goals: ['-q', 'dependency:build-classpath'],
+        settings: toolchain.mavenSettings,
+        extraArgs: [
+          '-f', win32.join(project.directory, 'pom.xml'),
+          '-Dmdep.outputFile=' + cpFile,
+          '-Dmdep.pathSeparator=;',
+        ],
+      }),
+      cwd: project.directory,
+      env: buildMavenEnv({ javaHome: toolchain.javaHome, mavenBin: toolchain.mavenBin, jrebelJar: toolchain.jrebelJar, jrebel: false }),
+      rows: 40,
+      cols: 220,
+      terminalType: 'xterm-256color',
+      graceMs: stopGraceMs,
+      signal: run.controller.signal,
+    })
+    run.preBuildHandle = cpHandle
+    let cpTail = ''
+    const cpFlush = () => {
+      if (cpTail) append(run, cpTail, false)
+      cpTail = ''
+    }
+    cpHandle.output.setEncoding('utf8')
+    cpHandle.output.on('data', chunk => {
+      const lines = (cpTail + chunk).split(/\r?\n/)
+      cpTail = lines.pop()
+      for (const line of lines) append(run, line, false)
+      if (cpTail.length > MAX_LINE_LENGTH) cpFlush()
+    })
+    cpHandle.output.once('end', cpFlush)
+    const cpOutcome = await cpHandle.done
+    cpFlush()
+    run.preBuildHandle = null
+    if (run.controller.signal.aborted) return null
+    if ((cpOutcome?.exitCode ?? 1) !== 0) {
+      throw new Error('解析 war 依赖 classpath 失败（本地仓库可能缺少依赖 jar）。可勾选「启动前同步模块」执行一次完整同步（install 到本地仓库）后重试。')
+    }
+    const deps = (await readFile(cpFile, 'utf8')).replace(/\r?\n/g, '').trim()
+    const classpath = [
+      warClasses,
+      ...jarModules.map(mod => win32.join(mod.directory, 'target', 'classes')),
+      deps,
+    ].filter(Boolean).join(';')
+
+    const arch32 = javaArchitecture(toolchain.javaHome) === 'x86'
+    const javaArgs = ['-Dfile.encoding=UTF-8', '-Xms512m', arch32 ? '-Xmx1024m' : '-Xmx2048m']
+    if (run.debug) {
+      javaArgs.push(`-agentlib:jdwp=transport=dt_socket,server=y,suspend=${run.debugSuspend ? 'y' : 'n'},address=127.0.0.1:${run.debugPort}`)
+    }
+    if (run.jrebel && toolchain.jrebelJar) javaArgs.push(resolveJrebelJvmOption(toolchain.jrebelJar, toolchain.javaHome))
+    const javaExe = toolchain.javaHome ? win32.join(toolchain.javaHome, 'bin', 'java.exe') : 'java.exe'
+    const baseEnv = buildMavenEnv({ javaHome: toolchain.javaHome, mavenBin: toolchain.mavenBin, jrebelJar: toolchain.jrebelJar, jrebel: false })
+    return {
+      argv: [javaExe, ...javaArgs, mainClass, ...(programArgs ? programArgs.split(/\s+/).filter(Boolean) : [])],
+      env: { ...baseEnv, CLASSPATH: classpath },
+    }
   }
 
   async function installFrontendDeps(project) {

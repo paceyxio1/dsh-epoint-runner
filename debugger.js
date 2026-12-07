@@ -251,8 +251,20 @@ async function collectModulePackages(rootInfo) {
 export async function listSourceTree(project, moduleName = '') {
   const roots = await collectSourceRoots(project)
   if (moduleName) {
+    // 客户端的模块列表可能来自稍早的树快照，而当前工程对象已重新扫描：
+    // 先精确匹配，再大小写宽松匹配；仍找不到时明确上报缺失而不是返回空包假装成功
+    const wanted = String(moduleName)
     const target = roots.find(r => r.moduleName === moduleName)
-    if (!target) return { moduleName, fileCount: 0, packages: [] }
+      || roots.find(r => r.moduleName.toLowerCase() === wanted.toLowerCase())
+    if (!target) {
+      return {
+        moduleName,
+        fileCount: 0,
+        packages: [],
+        moduleMissing: true,
+        availableModules: roots.map(r => r.moduleName),
+      }
+    }
     return collectModulePackages(target)
   }
 

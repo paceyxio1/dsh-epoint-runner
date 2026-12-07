@@ -670,6 +670,9 @@ window.__ModuleLoader__.load({
       const [frontendPortInput, setFrontendPortInput] = useState('5173')
       const [customVisitInput, setCustomVisitInput] = useState('')
       const [syncModulesInput, setSyncModulesInput] = useState(true)
+      // main 调试启动的完整同步开关：默认关闭（IDEA 式直接 java 启动，不 jar/install 模块）；
+      // war 工程启动仍使用上面的同步模块（war 打包需要模块 jar 在本地仓库）
+      const [mainSyncInput, setMainSyncInput] = useState(false)
       const [jrebelInput, setJrebelInput] = useState(false)
       const [javaHomeInput, setJavaHomeInput] = useState('')
       const [mavenBinInput, setMavenBinInput] = useState('')
@@ -743,6 +746,8 @@ window.__ModuleLoader__.load({
       const forceRefreshRef = useRef(false)
       // 连续 /state 失败计数：前 3 次失败视为会话/服务未就绪，不显示错误卡片
       const stateFailRef = useRef(0)
+      // 模块包结构加载的自动重试标记：树刷新后只自动补载一次，避免刷新循环
+      const moduleRetryRef = useRef(new Set())
       const toastTimerRef = useRef(null)
 
       useEffect(() => {
@@ -1231,6 +1236,25 @@ window.__ModuleLoader__.load({
           })
           const res = await json('/debug/sources?' + query)
           const pkgs = res.packages || []
+          const listed = (sourceTree.modules || []).find(m => m.moduleName === moduleName)
+          // 模块列表里标记有源码，但这次扫描没找到/返回空包：
+          // 是工程快照与树不一致的竞态——不缓存空结果（否则永远显示"暂无 Java 文件"），
+          // 改为静默刷新整棵源码树（按当前工程对象重建模块列表），刷新后自动补载一次
+          const retryKey = `${targetProject.directory}::${moduleName}`
+          if (!pkgs.length && (res.moduleMissing || (listed ? listed.hasFiles !== false : false))) {
+            if (!moduleRetryRef.current.has(retryKey)) {
+              moduleRetryRef.current.add(retryKey)
+              void loadSourceTree(targetProject).then(() => {
+                // 稍等服务端扫描缓存稳定后自动补载一次；期间不再缓存空结果
+                setTimeout(() => { void loadModulePackages(targetProject, moduleName, autoExpandPkg) }, 900)
+              })
+            } else {
+              // 已自动重试过仍缺失：放行标记，允许用户下次手动展开再试
+              moduleRetryRef.current.delete(retryKey)
+            }
+            return null
+          }
+          moduleRetryRef.current.delete(retryKey)
           setSourceTree(prev => ({
             ...prev,
             packagesByModule: {
@@ -1337,12 +1361,14 @@ window.__ModuleLoader__.load({
             const autoList = pkgs.length <= 4 ? pkgs : pkgs.slice(0, 1)
             for (const p of autoList) expPkgs[`${mName}::${p.packageName}`] = true
           }
-          setSourceTree({
+          setSourceTree(prev => ({
             rootCount: res.rootCount || 0,
             modules: res.modules || [],
-            packagesByModule,
+            // 合并保留已加载的其他模块包结构：树请求与单模块懒加载并发完成时，
+            // 整体替换会覆盖 loadModulePackages 刚写入的数据（表现为"只剩第一个模块有文件数"）
+            packagesByModule: { ...prev.packagesByModule, ...packagesByModule },
             legacyFallback: false,
-          })
+          }))
           setSourceTreeExp(prev => {
             // 合并而非覆盖：保留持久化恢复/打开文件自动补的展开键
             const modules = { ...prev.modules }
@@ -2624,7 +2650,7 @@ window.__ModuleLoader__.load({
                         ...prev,
                         modules: { ...prev.modules, [mod.moduleName]: nextOpen },
                       }))
-                      if (nextOpen && !modData) void loadModulePackages(project, mod.moduleName)
+                      if (nextOpen && (!modData || !(modData.packages || []).length)) void loadModulePackages(project, mod.moduleName)
                     },
                   },
                   h('span', { className: 'f10-dbg-tree-caret', 'data-open': modOpen ? 'true' : 'false' }, icon('chevron')),
@@ -3134,6 +3160,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'f10-badge ' + frameworkBadgeClass(project.framework) }, frameworkLabels[project.framework] || 'F10'),
                 project.framework === 'f9' && project.runMode === 'deploy' ? h('span', { className: 'f10-badge' }, '部署式') : null,
                 h('span', { className: 'f10-dbg-topbar-title', title: project.directory }, project.name || project.displayName),
+                data?.version ? h('span', { className: 'f10-badge', title: '服务端插件版本（重启 DSH 应用后更新）' }, 'v' + data.version) : null,
                 h('span', { className: 'f10-status', role: 'status' },
                   h('span', { className: 'f10-dot', 'data-state': appStatus }),
                   dbg.paused ? `暂停 (${dbg.thread || 'thread'})`
@@ -3276,7 +3303,7 @@ window.__ModuleLoader__.load({
                           ? '以 JRebel + Debug 模式独立启动该类 main 方法（可与其他 main 并行调试；不影响 war 工程启停）'
                           : '该类未找到 public static void main 方法，无法独立启动'),
                       onClick: () => {
-                        void debugAct('run-main', { mainClass: openSource.fqcn, syncModules: syncModulesInput }).then(() => triggerRefresh())
+                        void debugAct('run-main', { mainClass: openSource.fqcn, syncModules: mainSyncInput }).then(() => triggerRefresh())
                       },
                     }, icon('play'), '调试') : null,
                     openSource && !openSource.notFound && !codeSearchOpen ? h('button', {
@@ -3648,7 +3675,7 @@ window.__ModuleLoader__.load({
                 },
                 h('option', { value: '' }, project.defaultProfile ? '默认 · ' + project.defaultProfile : '工程默认配置'),
                 (project.profiles || []).map(value => h('option', { key: value, value }, value)))) : null,
-              isF9 && f9Modules.length > 0 ? h('label', { className: 'f10-toggle', title: '启动前按依赖拓扑顺序执行关联源码模块的 mvn install -DskipTests' },
+              isF9 && f9Modules.length > 0 ? h('label', { className: 'f10-toggle', title: 'war 启动前按依赖拓扑顺序执行关联源码模块的 mvn install -DskipTests（war 打包需要模块 jar 在本地仓库）' },
                 h('input', {
                   type: 'checkbox',
                   checked: syncModulesInput,
@@ -3659,6 +3686,17 @@ window.__ModuleLoader__.load({
                     saveF9Prefs(project.directory, { syncModules: checked })
                   },
                 }), '启动前同步模块') : null,
+              isF9 && f9Modules.length > 0 ? h('label', { className: 'f10-toggle', title: 'main 调试默认直接以各工程 target/classes 启动（不打包）；勾选后改为先 install 模块 jar 到本地仓库再经 exec:java 启动（较慢，模块新增类时才需要）' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: mainSyncInput,
+                  disabled: appActive || busy || pendingSelection,
+                  onChange: event => {
+                    const checked = event.target.checked
+                    setMainSyncInput(checked)
+                    saveF9Prefs(project.directory, { mainSyncModules: checked })
+                  },
+                }), 'main 完整同步(install)') : null,
               !isFe ? h('label', {
                 className: 'f10-toggle',
                 title: appActive
