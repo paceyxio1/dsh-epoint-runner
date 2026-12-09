@@ -23,6 +23,8 @@ import {
   listSourceTree,
   readProjectFile,
   readSourceFile,
+  renameProjectPath,
+  resolveProjectPath,
   saveProjectFile,
   writeSourceFile,
 } from './debugger.js'
@@ -1084,6 +1086,24 @@ export function apply(ctx, options = {}) {
       // 目录树打开的非 java 文件（webapp/配置/pom 等）：写回并热部署资源到 target/classes
       const savedFile = await saveProjectFile(project, body.path || '', body.content)
       return json({ savedFile, debug: debuggerManager.state(project.directory) })
+    }
+    if (body?.action === 'rename-path') {
+      // 目录树右键「重命名」：限工程范围内，返回新路径供前端同步选中项与已打开文件
+      const renamed = await renameProjectPath(project, body.path || '', body.name || '')
+      return json({ renamed, debug: debuggerManager.state(project.directory) })
+    }
+    if (body?.action === 'reveal-path') {
+      // 目录树右键「在资源管理器中打开」：文件在资源管理器中选中，目录直接打开
+      const resolved = await resolveProjectPath(project, body.path || '')
+      const target = resolved.path
+      if (process.platform === 'win32') {
+        spawn('explorer.exe', [resolved.isDir ? target : `/select,${target}`], { detached: true, stdio: 'ignore' }).unref()
+      } else if (process.platform === 'darwin') {
+        spawn('open', resolved.isDir ? [target] : ['-R', target], { detached: true, stdio: 'ignore' }).unref()
+      } else {
+        spawn('xdg-open', [resolved.isDir ? target : dirname(target)], { detached: true, stdio: 'ignore' }).unref()
+      }
+      return json({ revealed: target, dir: resolved.isDir })
     }
     if (body?.action === 'compile-file') {
       // 调试页保存后的单文件热编译：javac 只编译当前 .java，输出到所属模块 target/classes

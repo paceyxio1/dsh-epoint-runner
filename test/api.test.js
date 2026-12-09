@@ -482,6 +482,49 @@ test('debugger HTTP endpoints list/read java sources, manage preset breakpoints,
   })
   assert.equal(saveOutsideRes.status, 400)
 
+  // 目录树右键「重命名」：改名生效，且 target/classes 里的旧副本被清掉（避免热部署读到过期资源）
+  const renameRes = await call('/api/f10-runner/debug/action', 'POST', {
+    headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+    body: JSON.stringify({
+      action: 'rename-path',
+      project,
+      path: join(project, 'src', 'main', 'resources', 'demo.properties'),
+      name: 'demo-renamed.properties',
+    }),
+  })
+  assert.equal(renameRes.status, 200)
+  const renameJson = await renameRes.json()
+  assert.equal(renameJson.renamed.renamed, true)
+  assert.equal(renameJson.renamed.to, join(project, 'src', 'main', 'resources', 'demo-renamed.properties'))
+  assert.equal(await readFile(join(project, 'src', 'main', 'resources', 'demo-renamed.properties'), 'utf8').then(() => true, () => false), true)
+  assert.equal(await readFile(join(project, 'src', 'main', 'resources', 'demo.properties'), 'utf8').then(() => true, () => false), false)
+  assert.equal(await readFile(join(project, 'target', 'classes', 'demo.properties'), 'utf8').then(() => true, () => false), false)
+
+  // 非法名称、已存在的目标、工程根目录：均拒绝
+  const renameBadNameRes = await call('/api/f10-runner/debug/action', 'POST', {
+    headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+    body: JSON.stringify({ action: 'rename-path', project, path: join(project, 'src', 'main', 'resources', 'demo-renamed.properties'), name: 'a/b.properties' }),
+  })
+  assert.equal(renameBadNameRes.status, 400)
+  await writeFile(join(project, 'src', 'main', 'resources', 'occupied.properties'), 'x=1\n')
+  const renameDupRes = await call('/api/f10-runner/debug/action', 'POST', {
+    headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+    body: JSON.stringify({ action: 'rename-path', project, path: join(project, 'src', 'main', 'resources', 'occupied.properties'), name: 'demo-renamed.properties' }),
+  })
+  assert.equal(renameDupRes.status, 400)
+  const renameRootRes = await call('/api/f10-runner/debug/action', 'POST', {
+    headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+    body: JSON.stringify({ action: 'rename-path', project, path: project, name: 'renamed-root' }),
+  })
+  assert.equal(renameRootRes.status, 400)
+
+  // 右键「在资源管理器中打开」：仅做范围校验，越界路径在 spawn 之前就被拒绝
+  const revealOutsideRes = await call('/api/f10-runner/debug/action', 'POST', {
+    headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+    body: JSON.stringify({ action: 'reveal-path', project, path: join(project, '..', 'outside.txt') }),
+  })
+  assert.equal(revealOutsideRes.status, 400)
+
   const fsOutsideRes = await call(
     `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=file&path=${encodeURIComponent(join(project, '..', 'outside.txt'))}`,
     'GET',

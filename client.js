@@ -276,11 +276,22 @@ window.__ModuleLoader__.load({
       '.f10-dbg-tree{flex:1 1 auto;min-height:0;overflow:auto;padding:5px;display:flex;flex-direction:column;gap:1px;background:var(--f10-surface)}',
       '.f10-dbg-tree-row{border:0;border-radius:5px;background:transparent;color:var(--f10-ink);font:inherit;font-size:12px;padding:3.5px 6px;text-align:left;cursor:pointer;display:flex;align-items:center;gap:5px;width:100%;min-width:0;flex:none}',
       '.f10-dbg-tree-row:hover{background:var(--f10-hover-bg)}',
+      '.f10-dbg-tree-more{flex:none;width:16px;text-align:center;line-height:1;color:var(--f10-faint);opacity:0;cursor:pointer;border-radius:4px;font-size:14px;transition:opacity .12s}',
+      '.f10-dbg-tree-row:hover .f10-dbg-tree-more,.f10-dbg-tree-row:focus-visible .f10-dbg-tree-more{opacity:1}',
+      '.f10-dbg-tree-more:hover{background:var(--f10-hover-bg);color:var(--f10-ink)}',
       '.f10-dbg-tree-row[data-selected=true]{background:color-mix(in srgb,var(--f10-accent) 14%,var(--f10-surface));color:var(--f10-ink);font-weight:600;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--f10-accent) 45%,transparent)}',
       '.f10-dbg-tree-row[data-empty=true]{opacity:.52}',
       '.f10-dbg-tree-caret{transition:transform .12s;color:var(--f10-faint)}',
       '.f10-dbg-tree-caret[data-open=true]{transform:rotate(90deg)}',
       '.f10-dbg-tree-group{margin-left:10px;padding-left:8px;border-left:1px solid var(--f10-line-strong);display:flex;flex-direction:column;gap:1px}',
+      // 右键菜单：紧贴光标、阴影浮层，避免侧栏滚动裁切
+      '.f10-ctx-menu{position:fixed;z-index:60;min-width:168px;padding:4px;border-radius:8px;background:var(--f10-surface);border:1px solid var(--f10-line-strong);box-shadow:0 10px 26px rgba(0,0,0,.22);display:flex;flex-direction:column;gap:1px}',
+      '.f10-ctx-title{padding:4px 8px 5px;font-size:11px;font-weight:600;color:var(--f10-faint);border-bottom:1px solid var(--f10-line-strong);margin-bottom:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.f10-ctx-item{border:0;background:transparent;color:var(--f10-ink);font:inherit;font-size:12px;padding:6px 8px;border-radius:5px;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:12px;text-align:left;width:100%}',
+      '.f10-ctx-item:hover{background:var(--f10-hover-bg)}',
+      '.f10-ctx-hint{font-size:10.5px;color:var(--f10-faint);font-variant-numeric:tabular-nums}',
+      // 内联重命名输入框：占满行宽，与树行同高
+      '.f10-dbg-rename{flex:1 1 auto;min-width:0;border:1px solid var(--f10-accent);border-radius:4px;background:var(--f10-surface);color:var(--f10-ink);font:inherit;font-size:12px;padding:1px 4px;outline:none}',
       '.f10-dbg-tree-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}',
       '.f10-dbg-tree-sub{font:10.5px Consolas,monospace;color:var(--f10-faint);max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}',
       '.f10-dbg-tree-cnt{font:10.5px Consolas,monospace;color:var(--f10-faint);flex:none}',
@@ -705,6 +716,15 @@ window.__ModuleLoader__.load({
       const [fsChildren, setFsChildren] = useState({})
       const [fsExpanded, setFsExpanded] = useState({})
       const [fsLoadingPath, setFsLoadingPath] = useState('')
+      // 目录树右键菜单与内联重命名（IDEA 风格：菜单项「刷新 / 重命名 / 在资源管理器中打开」）
+      const [fsMenu, setFsMenu] = useState(null)
+      const [fsRenaming, setFsRenaming] = useState(null)
+      const [fsRenameValue, setFsRenameValue] = useState('')
+      const [fsRenameBusy, setFsRenameBusy] = useState(false)
+      const fsActiveRef = useRef(null)
+      const fsMenuRef = useRef(null)
+      // 菜单实测校正量：宿主页面若在祖先上带 transform/contain，fixed 会相对该祖先定位，需按实测偏移回推
+      const [fsMenuShift, setFsMenuShift] = useState({ x: 0, y: 0 })
       const [sourceTreeLoadingMod, setSourceTreeLoadingMod] = useState('')
       const [sourceFilesProject, setSourceFilesProject] = useState('')
       const [sourceListLoading, setSourceListLoading] = useState(false)
@@ -1560,6 +1580,197 @@ window.__ModuleLoader__.load({
         await openFsPath(project, entry.path)
         setMobileListOpen(false)
       }
+
+      // —— 目录树右键菜单：刷新 / 重命名 / 在资源管理器中打开 ——
+      const fsParentOf = p => String(p || '').replace(/[\\/][^\\/]*$/, '')
+      const fsPathIsUnder = (child, parent) => {
+        const c = String(child || '').replace(/\\/g, '/').toLowerCase()
+        const p = String(parent || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+        return c === p || c.startsWith(p + '/')
+      }
+
+      function openFsMenu(event, entry) {
+        if (!entry?.path) return
+        event.preventDefault()
+        event.stopPropagation()
+        fsActiveRef.current = entry
+        const menuW = 176
+        const menuH = 118
+        setFsMenu({
+          entry,
+          x: Math.max(6, Math.min(event.clientX, window.innerWidth - menuW - 6)),
+          y: Math.max(6, Math.min(event.clientY, window.innerHeight - menuH - 6)),
+        })
+      }
+
+      // 刷新：目录重新拉一层；文件重新拉其父目录（缓存一并失效，重命名/外部改动后可见）
+      async function refreshFsEntry(entry) {
+        if (!project || !entry?.path) return
+        setFsMenu(null)
+        const targetDir = entry.dir ? entry.path : fsParentOf(entry.path)
+        setFsChildren(prev => {
+          const next = {}
+          for (const [k, v] of Object.entries(prev)) {
+            if (fsPathIsUnder(k, targetDir)) continue
+            next[k] = v
+          }
+          return next
+        })
+        if (!targetDir) {
+          await loadFsDir('')
+          return
+        }
+        await loadFsDir(targetDir)
+        if (entry.dir) setFsExpanded(prev => ({ ...prev, [entry.path]: true }))
+      }
+
+      function startFsRename(entry) {
+        if (!entry?.path) return
+        setFsMenu(null)
+        setFsRenaming(entry.path)
+        setFsRenameValue(entry.name || '')
+      }
+
+      async function revealFsEntry(entry) {
+        if (!project || !entry?.path) return
+        setFsMenu(null)
+        try {
+          await json('/debug/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+            body: JSON.stringify({
+              action: 'reveal-path',
+              session: sessionId,
+              workspace,
+              project: project.directory,
+              path: entry.path,
+            }),
+          })
+        } catch (error) {
+          showToast({ type: 'error', title: '打开资源管理器失败', message: error.message })
+        }
+      }
+
+      async function submitFsRename(entry) {
+        if (!project || !entry?.path || fsRenameBusy) return
+        const nextName = String(fsRenameValue || '').trim()
+        setFsRenaming(null)
+        if (!nextName || nextName === entry.name) return
+        setFsRenameBusy(true)
+        try {
+          const res = await json('/debug/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+            body: JSON.stringify({
+              action: 'rename-path',
+              session: sessionId,
+              workspace,
+              project: project.directory,
+              path: entry.path,
+              name: nextName,
+            }),
+          })
+          const info = res?.renamed || {}
+          const from = info.from || entry.path
+          const to = info.to || entry.path
+          if (!info.renamed) return
+
+          // 缓存路径前缀重写：被改名目录的已加载子目录与展开状态一并迁移
+          setFsChildren(prev => {
+            const next = {}
+            for (const [key, value] of Object.entries(prev)) {
+              if (fsPathIsUnder(key, from)) continue
+              next[key] = (value || []).map(child => (child.path === from
+                ? { ...child, name: nextName, path: to }
+                : child))
+            }
+            return next
+          })
+          setFsExpanded(prev => {
+            const next = {}
+            for (const [key, value] of Object.entries(prev)) {
+              if (fsPathIsUnder(key, from)) continue
+              next[key] = value
+            }
+            if (entry.dir && prev[from]) next[to] = true
+            return next
+          })
+          if (entry.dir) void loadFsDir(to)
+
+          // 已打开文件跟随改名（目录改名时同步改前缀），避免编辑器指向旧路径
+          if (openSource?.fsPath && fsPathIsUnder(openSource.fsPath, from)) {
+            const newPath = openSource.fsPath.toLowerCase() === String(from).toLowerCase()
+              ? to
+              : to + String(openSource.fsPath).slice(String(from).length)
+            await openFsPath(project, newPath)
+          }
+          showToast({ type: 'ok', title: '已重命名', message: `${entry.name} → ${nextName}` })
+        } catch (error) {
+          showToast({ type: 'error', title: '重命名失败', message: error.message })
+        } finally {
+          setFsRenameBusy(false)
+        }
+      }
+
+      // 右键菜单：点击外部、Esc、滚动即关闭
+      useEffect(() => {
+        if (!fsMenu) return
+        const close = () => setFsMenu(null)
+        const onKey = event => { if (event.key === 'Escape') close() }
+        window.addEventListener('mousedown', close)
+        window.addEventListener('keydown', onKey)
+        window.addEventListener('scroll', close, true)
+        return () => {
+          window.removeEventListener('mousedown', close)
+          window.removeEventListener('keydown', onKey)
+          window.removeEventListener('scroll', close, true)
+        }
+      }, [fsMenu])
+
+      // 菜单定位校正：若实测位置与期望的视口坐标不一致（祖先 transform/contain 造成），回推偏移后再夹紧到视口内
+      useEffect(() => {
+        if (!fsMenu) {
+          if (fsMenuShift.x !== 0 || fsMenuShift.y !== 0) setFsMenuShift({ x: 0, y: 0 })
+          return
+        }
+        const el = fsMenuRef.current
+        if (!el) return
+        const rect = el.getBoundingClientRect()
+        const expectX = fsMenu.x - fsMenuShift.x
+        const expectY = fsMenu.y - fsMenuShift.y
+        const dx = rect.left - expectX
+        const dy = rect.top - expectY
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+          setFsMenuShift(prev => ({ x: prev.x + dx, y: prev.y + dy }))
+          return
+        }
+        // 越界时夹回视口（菜单可能因靠近右/下边缘被遮挡）
+        const maxX = Math.max(6, window.innerWidth - rect.width - 8)
+        const maxY = Math.max(6, window.innerHeight - rect.height - 8)
+        if (rect.left < 6 || rect.top < 6 || rect.left > maxX || rect.top > maxY) {
+          const clampX = Math.min(maxX, Math.max(6, rect.left))
+          const clampY = Math.min(maxY, Math.max(6, rect.top))
+          setFsMenuShift(prev => ({ x: prev.x + (rect.left - clampX), y: prev.y + (rect.top - clampY) }))
+        }
+      }, [fsMenu, fsMenuShift])
+
+      // 树内快捷键：F2 重命名、F5 刷新当前聚焦节点（与右键菜单提示一致）
+      useEffect(() => {
+        if (effectiveViewMode !== 'app' || activeTab !== 'debug' || dbgTreeKind !== 'dir') return
+        const onKey = event => {
+          if (event.key !== 'F2' && event.key !== 'F5') return
+          const container = dbgTreeRef.current
+          const entry = fsActiveRef.current
+          if (!container || !entry?.path) return
+          if (!container.contains(document.activeElement)) return
+          event.preventDefault()
+          if (event.key === 'F2') startFsRename(entry)
+          else void refreshFsEntry(entry)
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [effectiveViewMode, activeTab, dbgTreeKind, dbgTreeRef.current])
 
       useEffect(() => {
         if (dbgTreeKind !== 'dir' || !project || project.framework === 'frontend') return
@@ -2969,6 +3180,7 @@ window.__ModuleLoader__.load({
           const normFsPath = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
           const isSelected = !entry.dir && openSource?.fsPath
             && normFsPath(openSource.fsPath) === normFsPath(entry.path)
+          const renaming = fsRenaming === entry.path
           return h('div', { key: entry.path },
             h('button', {
               type: 'button',
@@ -2976,7 +3188,10 @@ window.__ModuleLoader__.load({
               'data-selected': isSelected ? 'true' : 'false',
               'data-fs-path': entry.dir ? undefined : entry.path,
               title: entry.path,
+              onContextMenu: event => openFsMenu(event, entry),
               onClick: () => {
+                if (renaming) return
+                fsActiveRef.current = entry
                 if (entry.dir) {
                   const nextOpen = !open
                   setFsExpanded(prev => ({ ...prev, [entry.path]: nextOpen }))
@@ -2993,7 +3208,49 @@ window.__ModuleLoader__.load({
                 style: entry.dir ? null : { visibility: 'hidden' },
               }, icon('chevron')),
               icon(entry.dir ? 'folder' : 'file'),
-              h('span', { className: 'f10-dbg-tree-label' }, entry.name)),
+              renaming
+                ? h('input', {
+                  className: 'f10-dbg-rename',
+                  value: fsRenameValue,
+                  disabled: fsRenameBusy,
+                  onMouseDown: event => event.stopPropagation(),
+                  onClick: event => event.stopPropagation(),
+                  onChange: event => setFsRenameValue(event.target.value),
+                  onKeyDown: event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      void submitFsRename(entry)
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault()
+                      setFsRenaming(null)
+                    }
+                  },
+                  onBlur: () => setFsRenaming(null),
+                  ref: el => {
+                    if (!el || el.dataset.f10Focus === '1') return
+                    el.dataset.f10Focus = '1'
+                    el.focus()
+                    // 默认只选中文件名主干（不含扩展名），与 IDEA 一致
+                    const dot = el.value.lastIndexOf('.')
+                    if (dot > 0 && !entry.dir) el.setSelectionRange(0, dot)
+                    else el.select()
+                  },
+                })
+                : h('span', { className: 'f10-dbg-tree-label' }, entry.name),
+              // 行尾「⋯」：右键被宿主吞掉时的备用入口，悬停/聚焦时出现
+              h('span', {
+                className: 'f10-dbg-tree-more',
+                role: 'button',
+                tabIndex: -1,
+                title: '更多操作：刷新 / 重命名 / 在资源管理器中打开',
+                onMouseDown: event => event.preventDefault(),
+                onClick: event => {
+                  event.stopPropagation()
+                  const rect = event.currentTarget.getBoundingClientRect()
+                  fsActiveRef.current = entry
+                  setFsMenu({ entry, x: rect.left, y: rect.bottom + 4 })
+                },
+              }, '⋯')),
             open && entry.dir
               ? h('div', { className: 'f10-dbg-tree-group' },
                 loading
@@ -3010,6 +3267,36 @@ window.__ModuleLoader__.load({
           return h('div', { style: { padding: '8px', fontSize: '12px', color: 'var(--f10-faint)' } }, '未扫描到工程目录。')
         }
         return fsRoots.map(rootEntry => renderNode(rootEntry, 0))
+      }
+
+      // 目录树右键菜单（fixed 定位，避免被树容器滚动裁切）
+      function renderFsMenu() {
+        if (!fsMenu) return null
+        const entry = fsMenu.entry || {}
+        const item = (key, label, hint, onPick) => h('button', {
+          type: 'button',
+          key,
+          className: 'f10-ctx-item',
+          onMouseDown: event => event.preventDefault(),
+          onClick: event => {
+            event.stopPropagation()
+            onPick()
+          },
+        }, h('span', { className: 'f10-ctx-label' }, label), hint ? h('span', { className: 'f10-ctx-hint' }, hint) : null)
+        return h('div', {
+          className: 'f10-ctx-menu',
+          ref: fsMenuRef,
+          style: {
+            left: (fsMenu.x - fsMenuShift.x) + 'px',
+            top: (fsMenu.y - fsMenuShift.y) + 'px',
+          },
+          onMouseDown: event => event.stopPropagation(),
+          onContextMenu: event => event.preventDefault(),
+        },
+        h('div', { className: 'f10-ctx-title', title: entry.path }, entry.name || ''),
+        item('refresh', '刷新', 'F5', () => { void refreshFsEntry(entry) }),
+        item('rename', '重命名', 'F2', () => startFsRename(entry)),
+        item('reveal', '在资源管理器中打开', '', () => { void revealFsEntry(entry) }))
       }
 
       const debugSidebar = inDebugMode ? h('aside', {
@@ -5196,6 +5483,8 @@ window.__ModuleLoader__.load({
         toastNode,
         modalNode,
         h(UpdateNotice, { updates, hasRunningProjects: activeRuns.length > 0 }),
+        // 目录树右键菜单挂在面板根节点：脱离侧栏/树容器的 overflow 裁剪
+        fsMenu ? renderFsMenu() : null,
         h('div', { className: 'f10-shell' + (visibleSidebar ? '' : ' f10-shell--single') },
           visibleSidebar ? sidebar : null,
           mainContent))

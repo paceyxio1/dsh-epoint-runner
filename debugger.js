@@ -1,5 +1,5 @@
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { access, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { access, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import { promisify } from 'node:util'
 import {
@@ -539,8 +539,86 @@ export async function saveProjectFile(project, filePath, content) {
   }
 }
 
-export async function findSourceForLocation(project, fqcn, fileHint = '') {
-  if (!fqcn && !fileHint) return null
+/** 校验任意路径落在工程范围内（字面路径，不做 realpath：webapp/knowledge 是 Junction）并返回类型 */
+export async function resolveProjectPath(project, targetPath) {
+  const raw = String(targetPath || '').trim()
+  if (!raw) throw new Error('缺少路径')
+  const wanted = resolve(raw)
+  const roots = await collectFsRoots(project)
+  const root = fsRootForLiteralPath(roots, wanted)
+  if (!root) throw new Error('路径超出工程范围')
+  const info = await stat(wanted).catch(() => null)
+  if (!info) throw new Error('路径不存在：' + wanted)
+  return { path: wanted, isDir: info.isDirectory(), root }
+}
+
+const INVALID_NAME_CHARS = /[\\/:*?"<>|]/
+
+/**
+ * 重命名目录树中的文件或目录：
+ * - 名称不能带路径分隔符等非法字符，目标不能已存在；
+ * - 工程根目录不允许改名（会破坏工程登记与模块解析）；
+ * - 仅大小写变化时走「临时名 → 目标名」两步，规避 Windows 上的直接 rename 失败；
+ * - 重命名 src/main/resources 下的文件时，同步清掉 target/classes 里的旧副本，避免热部署读到过期资源。
+ */
+export async function renameProjectPath(project, targetPath, newName) {
+  const { path: wanted, isDir } = await resolveProjectPath(project, targetPath)
+  const roots = await collectFsRoots(project)
+  const norm = p => String(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  if (roots.some(r => norm(r.path) === norm(wanted))) {
+    throw new Error('不允许重命名工程根目录')
+  }
+  const name = String(newName || '').trim()
+  if (!name) throw new Error('请输入新的名称')
+  if (name === '.' || name === '..' || INVALID_NAME_CHARS.test(name)) {
+    throw new Error('名称不能包含 \\ / : * ? " < > | 等字符')
+  }
+  const parent = dirname(wanted)
+  const dest = join(parent, name)
+  const sameIgnoreCase = dest.toLowerCase() === wanted.toLowerCase()
+  if (!sameIgnoreCase && await pathExists(dest)) {
+    throw new Error('目标已存在：' + name)
+  }
+  if (sameIgnoreCase && dest === wanted) {
+    return { renamed: false, from: wanted, to: wanted, dir: isDir, name }
+  }
+  if (sameIgnoreCase) {
+    // 仅大小写不同：Windows 上直接 rename 常报 EPERM/EEXIST，先改临时名再改目标名
+    const temp = join(parent, name + '.__f10tmp')
+    await rename(wanted, temp)
+    try {
+      await rename(temp, dest)
+    } catch (error) {
+      await rename(temp, wanted).catch(() => null)
+      throw error
+    }
+  } else {
+    await rename(wanted, dest)
+  }
+
+  // 资源文件改名：删除旧名字在 target/classes 的副本（新旧都清，防止 JRebel 读到两份）
+  const syncedCleaned = []
+  const wantedNorm = wanted.replace(/\\/g, '/').toLowerCase()
+  for (const r of roots) {
+    const resRoot = join(r.path, 'src', 'main', 'resources')
+    const resNorm = resRoot.replace(/\\/g, '/').toLowerCase() + '/'
+    if (!wantedNorm.startsWith(resNorm)) continue
+    const rel = wanted.slice(resRoot.length)
+    const moduleOutputs = [join(r.path, 'target', 'classes', rel)]
+    if (r.path.toLowerCase() !== String(project.directory).toLowerCase()) {
+      moduleOutputs.push(join(project.directory, 'target', 'classes', rel))
+    }
+    for (const stale of moduleOutputs) {
+      try {
+        await unlink(stale)
+        syncedCleaned.push(stale)
+      } catch { /* 旧副本不存在时忽略 */ }
+    }
+  }
+  return { renamed: true, from: wanted, to: dest, dir: isDir, name, syncedCleaned }
+}
+
+export async function findSourceForLocation(project, fqcn, fileHint = '') {  if (!fqcn && !fileHint) return null
   const outerFqcn = String(fqcn || '').split('$')[0]
   const expectedRel = outerFqcn ? outerFqcn.replace(/\./g, '/') + '.java' : ''
   const roots = await collectSourceRoots(project)
