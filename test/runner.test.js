@@ -1589,8 +1589,68 @@ test('updatePackage installs selected modules and copies jars plus webapp resour
   }
 })
 
-test('updatePackage copies checked project config files into a per-war folder and works with configs only', async () => {
-  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-updcfg-'))
+test('updatePackage reports the build output and writes a log file when a module fails', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-updfail-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const bizDir = join(base, 'jingjia_JG.bizlogic')
+    await mkdir(join(warDir, 'src'), { recursive: true })
+    await mkdir(bizDir, { recursive: true })
+    const pkgProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      port: 8089,
+      runMode: 'deploy',
+      maven: { toolchain: { ...f9Toolchain }, relatedModules: [] },
+    }
+    const { runner } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal() {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        setImmediate(() => {
+          // 模拟 Maven 报错输出后以退出码 1 结束
+          output.write('[ERROR] Failed to execute goal on project jingjia_JG.bizlogic: Could not resolve dependencies\n')
+          output.write('[ERROR] The following artifacts could not be resolved: com.epoint:ztb-core:jar:1.0.0\n')
+          child.exit(1)
+        })
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const result = await runner.updatePackage(pkgProject, {
+      folderPath: base,
+      modules: [{ directory: bizDir, name: 'jingjia_JG.bizlogic', packaging: 'jar' }],
+    })
+    // 失败不再只抛退出码：返回结构化结果，带构建输出尾部与落盘日志路径
+    assert.equal(result.ok, false)
+    assert.match(result.error, /jingjia_JG\.bizlogic/)
+    assert.ok(result.logTail.some(line => line.includes('Could not resolve dependencies')))
+    assert.ok(result.logFile.includes(join('_docs', '更新文档')))
+    const logBody = await readFile(result.logFile, 'utf8')
+    assert.ok(logBody.includes('Could not resolve dependencies'))
+    assert.ok(logBody.includes('jingjia_JG.bizlogic'))
+    // 失败也会写进该工程的运行日志，方便在「运行日志」里回看
+    assert.ok(runner.status(warDir, true).logs.join('\n').includes('打包失败'))
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('updatePackage copies checked project config files into a per-war folder and works with configs only', async () => {  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-updcfg-'))
   try {
     const warDir = join(base, 'EpointBid_JingJia')
     await mkdir(join(warDir, 'src', 'main', 'resources'), { recursive: true })

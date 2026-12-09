@@ -56,6 +56,7 @@ window.__ModuleLoader__.load({
       panelLeft: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM9 4v16',
       pkg: 'M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zM12 12l8-4.5M12 12v9M12 12L4 7.5',
       file: 'M6 3h8l4 4v14H6zM14 3v4h4',
+      target: 'M12 3v3M12 18v3M3 12h3M18 12h3M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
       settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z',
     }
 
@@ -203,6 +204,14 @@ window.__ModuleLoader__.load({
       '.f10-body{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;padding:12px 16px;overflow:hidden}',
       '.f10-body--scroll{overflow:auto;gap:12px}',
       '.f10-log-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;flex:0 0 auto}',
+      '.f10-seg{display:inline-flex;padding:2px;border-radius:7px;border:1px solid var(--f10-line);background:var(--f10-raised);gap:2px;flex:none}',      '.f10-seg-item{border:0;background:transparent;color:var(--f10-faint);font:inherit;font-size:11.5px;padding:3px 9px;border-radius:5px;cursor:pointer;white-space:nowrap}',
+      '.f10-seg-item[aria-pressed=true]{background:var(--f10-surface);color:var(--f10-ink);font-weight:600;box-shadow:0 1px 2px color-mix(in srgb,var(--f10-ink) 12%,transparent)}',
+      // 更新打包失败时的构建输出面板
+      '.f10-pkg-log{border:1px solid var(--f10-line-strong);border-radius:8px;background:var(--f10-code-bg);overflow:hidden;display:flex;flex-direction:column;min-height:0}',
+      '.f10-pkg-log-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-bottom:1px solid var(--f10-line);background:var(--f10-raised);flex-wrap:wrap}',
+      '.f10-pkg-log-title{font-size:11.5px;font-weight:700;color:var(--f10-bad)}',
+      '.f10-pkg-log-path{padding:4px 8px;font:10.5px Consolas,"Microsoft YaHei",monospace;color:var(--f10-faint);border-bottom:1px solid var(--f10-line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.f10-pkg-log-body{margin:0;padding:8px;max-height:240px;overflow:auto;font:11.5px/1.5 Consolas,"Microsoft YaHei",monospace;color:var(--f10-code-ink);white-space:pre-wrap;word-break:break-all}',
       '.f10-log-search{flex:1 1 150px;min-width:120px}',
       '.f10-toggle{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--f10-faint);white-space:nowrap;cursor:pointer}',
       '.f10-toggle input{accent-color:var(--f10-accent);width:13px;height:13px;margin:0}',
@@ -267,6 +276,17 @@ window.__ModuleLoader__.load({
       '.f10-dbg-editor{flex:1 1 auto;min-height:160px;display:flex;flex-direction:column;min-width:0;border:1px solid var(--f10-line);border-radius:8px;background:var(--f10-raised);overflow:hidden}',
       '.f10-dbg-pane{display:flex;flex-direction:column;min-width:0;min-height:0;border:1px solid var(--f10-line);border-radius:8px;background:var(--f10-raised);overflow:hidden}',
       '.f10-dbg-pane-head{padding:6px 10px;border-bottom:1px solid var(--f10-line);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:700;flex:0 0 auto;background:color-mix(in srgb,var(--f10-ink) 2.5%,transparent)}',
+      // 已打开文件标签栏（IDE 风格，横向可滚动）
+      '.f10-filetabs{display:flex;align-items:stretch;gap:2px;padding:4px 6px 0;overflow-x:auto;overflow-y:hidden;flex:0 0 auto;border-bottom:1px solid var(--f10-line);background:var(--f10-raised);scrollbar-width:thin}',
+      '.f10-filetabs::-webkit-scrollbar{height:4px}',
+      '.f10-filetabs::-webkit-scrollbar-thumb{background:var(--f10-scroll-thumb);border-radius:2px}',
+      '.f10-filetabs-item{display:flex;align-items:center;gap:5px;max-width:190px;min-width:0;padding:4px 6px 4px 8px;border-radius:6px 6px 0 0;border:1px solid transparent;border-bottom:0;color:var(--f10-faint);font-size:11.5px;cursor:pointer;flex:none;background:transparent;user-select:none}',
+      '.f10-filetabs-item:hover{background:var(--f10-hover-bg);color:var(--f10-ink)}',
+      '.f10-filetabs-item[data-active=true]{background:var(--f10-surface);border-color:var(--f10-line);color:var(--f10-ink);font-weight:600;box-shadow:inset 0 2px 0 var(--f10-accent)}',
+      '.f10-filetabs-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}',
+      '.f10-filetabs-close{border:0;background:transparent;color:inherit;padding:0;width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;border-radius:3px;cursor:pointer;opacity:.55;flex:none}',
+      '.f10-filetabs-close:hover{opacity:1;background:color-mix(in srgb,var(--f10-ink) 12%,transparent)}',
+      '.f10-filetabs-close svg{width:10px;height:10px}',
       '.f10-dbg-head-left{display:flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto}',
       '.f10-dbg-crumb{display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden;font-weight:600;color:var(--f10-faint);font-size:12px}',
       '.f10-dbg-crumb strong{color:var(--f10-ink);font-weight:700;white-space:nowrap}',
@@ -274,7 +294,7 @@ window.__ModuleLoader__.load({
       '.f10-dbg-find{display:flex;align-items:center;gap:4px;flex:none}',
       '.f10-dbg-find input{min-height:24px;height:24px;width:165px;padding:2px 7px;font-size:11.5px}',
       '.f10-dbg-tree{flex:1 1 auto;min-height:0;overflow:auto;padding:5px;display:flex;flex-direction:column;gap:1px;background:var(--f10-surface)}',
-      '.f10-dbg-tree-row{border:0;border-radius:5px;background:transparent;color:var(--f10-ink);font:inherit;font-size:12px;padding:3.5px 6px;text-align:left;cursor:pointer;display:flex;align-items:center;gap:5px;width:100%;min-width:0;flex:none}',
+      '.f10-dbg-tree-row{border:0;border-radius:5px;background:transparent;color:var(--f10-ink);font:inherit;font-size:12px;padding:3.5px 6px;text-align:left;cursor:pointer;display:flex;align-items:center;gap:5px;min-width:100%;width:max-content;flex:none}',
       '.f10-dbg-tree-row:hover{background:var(--f10-hover-bg)}',
       '.f10-dbg-tree-more{flex:none;width:16px;text-align:center;line-height:1;color:var(--f10-faint);opacity:0;cursor:pointer;border-radius:4px;font-size:14px;transition:opacity .12s}',
       '.f10-dbg-tree-row:hover .f10-dbg-tree-more,.f10-dbg-tree-row:focus-visible .f10-dbg-tree-more{opacity:1}',
@@ -293,6 +313,8 @@ window.__ModuleLoader__.load({
       // 内联重命名输入框：占满行宽，与树行同高
       '.f10-dbg-rename{flex:1 1 auto;min-width:0;border:1px solid var(--f10-accent);border-radius:4px;background:var(--f10-surface);color:var(--f10-ink);font:inherit;font-size:12px;padding:1px 4px;outline:none}',
       '.f10-dbg-tree-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 auto}',
+      // 全包名节点：完整显示包名（超长时由树容器横向滚动，不再截断成 GSJ…）
+      '.f10-dbg-tree-label--pkg{flex:0 0 auto;overflow:visible;text-overflow:clip}',
       '.f10-dbg-tree-sub{font:10.5px Consolas,monospace;color:var(--f10-faint);max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}',
       '.f10-dbg-tree-cnt{font:10.5px Consolas,monospace;color:var(--f10-faint);flex:none}',
       '.f10-dbg-tree-c{width:14px;height:14px;border-radius:50%;display:inline-grid;place-items:center;font:700 9.5px Consolas,monospace;background:color-mix(in srgb,var(--f10-info) 15%,transparent);color:var(--f10-info);border:1px solid color-mix(in srgb,var(--f10-info) 35%,transparent);flex:none}',
@@ -704,6 +726,9 @@ window.__ModuleLoader__.load({
       const [debugBusy, setDebugBusy] = useState(false)
       const [debugError, setDebugError] = useState('')
       const [sidebarCollapsed, setSidebarCollapsed] = useState(Boolean(savedUi.sidebarCollapsed))
+      // 运行日志来源筛选：runtime=容器/服务日志（默认），main=main 调试输出，all=两者按到达顺序拼接
+      const [logSource, setLogSource] = useState(
+        savedUi.logSource === 'main' || savedUi.logSource === 'all' ? savedUi.logSource : 'runtime')
       // 头部「main 调试中」下拉框展开状态
       const [mainDdOpen, setMainDdOpen] = useState(false)
       const [sourceQuery, setSourceQuery] = useState('')
@@ -711,11 +736,14 @@ window.__ModuleLoader__.load({
       const [sourceTree, setSourceTree] = useState({ rootCount: 0, modules: [], packagesByModule: {}, legacyFallback: false })
       const [sourceTreeExp, setSourceTreeExp] = useState({ modules: {}, pkgs: {} })
       // 调试侧栏树形态：dir = IDEA 式目录结构（默认）；class = 模块 → 包 → 类
-      const [dbgTreeKind, setDbgTreeKind] = useState(initialPrefs.ui?.dbgTreeKind === 'class' ? 'class' : 'dir')
+      // 统一使用 IDEA 式目录形态（「类」视图入口已移除，避免两套树各半可用）
+      const [dbgTreeKind] = useState('dir')
       const [fsRoots, setFsRoots] = useState([])
       const [fsChildren, setFsChildren] = useState({})
       const [fsExpanded, setFsExpanded] = useState({})
-      const [fsLoadingPath, setFsLoadingPath] = useState('')
+      // 目录加载状态按路径记录（定位时会同时展开并加载多层，单一字符串会把并发状态互相覆盖）
+      const [fsLoadingPaths, setFsLoadingPaths] = useState({})
+      const [fsRootsLoading, setFsRootsLoading] = useState(false)
       // 目录树右键菜单与内联重命名（IDEA 风格：菜单项「刷新 / 重命名 / 在资源管理器中打开」）
       const [fsMenu, setFsMenu] = useState(null)
       const [fsRenaming, setFsRenaming] = useState(null)
@@ -723,10 +751,19 @@ window.__ModuleLoader__.load({
       const [fsRenameBusy, setFsRenameBusy] = useState(false)
       const fsActiveRef = useRef(null)
       const fsMenuRef = useRef(null)
+      // 手动「定位当前文件」触发器：值变化时让 reveal 滚动 effect 重新执行
+      const [treeRevealTick, setTreeRevealTick] = useState(0)
       // 菜单实测校正量：宿主页面若在祖先上带 transform/contain，fixed 会相对该祖先定位，需按实测偏移回推
       const [fsMenuShift, setFsMenuShift] = useState({ x: 0, y: 0 })
+      // 已打开文件标签（最近打开的在最前），用于在之前打开的文件之间快速切换
+      const [openTabs, setOpenTabs] = useState(() => (Array.isArray(initialPrefs.ui?.openTabs) ? initialPrefs.ui.openTabs : []))
+      const OPEN_TAB_LIMIT = 12
       const [sourceTreeLoadingMod, setSourceTreeLoadingMod] = useState('')
       const [sourceFilesProject, setSourceFilesProject] = useState('')
+      // 类树（模块 → 包 → 类）独立记录已加载工程，避免被搜索列表的加载状态误判为「已加载」
+      const [sourceTreeProject, setSourceTreeProject] = useState('')
+      // 目录树搜索结果（按需遍历文件系统得到，不要求目录已展开）
+      const [fsSearch, setFsSearch] = useState({ query: '', loading: false, entries: [], truncated: false })
       const [sourceListLoading, setSourceListLoading] = useState(false)
       const [openSource, setOpenSource] = useState(null)
       const [srcDraft, setSrcDraft] = useState('')
@@ -1022,12 +1059,16 @@ window.__ModuleLoader__.load({
         const el = mainLogScrollRef.current
         if (el) el.scrollTop = el.scrollHeight
       }, [dbgBottomOpen, dbgBottomTab, mainLogSignature])
-      const logs = [
-        ...(runtime?.logs || []),
-        ...mainRunList.flatMap(runItem => (runItem?.logs || []).length
-          ? [`—— main 调试输出（${(runItem.mainClass || '').split('.').pop() || 'main'}）——`, ...runItem.logs]
-          : []),
-      ]
+      // 「运行日志」来源：运行时（容器/服务）与 main 调试输出分开展示，避免调试输出把容器日志挤到看不见
+      const runtimeLogLines = runtime?.logs || []
+      const mainDebugBlocks = mainRunList.flatMap(runItem => (runItem?.logs || []).length
+        ? [`—— main 调试输出（${(runItem.mainClass || '').split('.').pop() || 'main'}）——`, ...runItem.logs]
+        : [])
+      const logs = logSource === 'runtime'
+        ? runtimeLogLines
+        : logSource === 'main'
+          ? mainDebugBlocks
+          : [...runtimeLogLines, ...mainDebugBlocks]
       const filterText = search.trim().toLowerCase()
       const visibleLogs = logs.filter(line => (!errorsOnly || isError(line)) && (!filterText || line.toLowerCase().includes(filterText)))
 
@@ -1057,6 +1098,8 @@ window.__ModuleLoader__.load({
             : { modules: {}, pkgs: {} })
           setSourceTreeLoadingMod('')
           setSourceFilesProject('')
+          setSourceTreeProject('')
+          setFsSearch({ query: '', loading: false, entries: [], truncated: false })
           setCodeSearchOpen(false)
           setCodeSearchQuery('')
           setCodeMatchIdx(0)
@@ -1068,6 +1111,8 @@ window.__ModuleLoader__.load({
           openFileRef.current = savedProjectUi.openFile && savedProjectUi.openFile.relativePath
             ? savedProjectUi.openFile
             : null
+          // 恢复该工程上次打开的文件标签列表（不自动打开，由下方恢复 effect 处理当前文件）
+          setOpenTabs(Array.isArray(savedProjectUi.openTabs) ? savedProjectUi.openTabs.slice(0, 12) : [])
           pendingRevealRef.current = ''
           const savedTab = ['logs', 'debug', 'config', 'raw'].includes(savedProjectUi.activeTab)
             ? savedProjectUi.activeTab
@@ -1123,9 +1168,10 @@ window.__ModuleLoader__.load({
             errorsOnly,
             follow,
             dbgTreeKind,
+            logSource,
           },
         })
-      }, [expandedMap, listFilter, sidebarCollapsed, errorsOnly, follow, dbgTreeKind])
+      }, [expandedMap, listFilter, sidebarCollapsed, errorsOnly, follow, dbgTreeKind, logSource])
 
       // 「断点调试」源码树：恢复展开状态时，为已展开但尚未加载包数据的模块补一次加载
       useEffect(() => {
@@ -1156,9 +1202,10 @@ window.__ModuleLoader__.load({
             sourceTreeExp,
             rawFileId,
             openFile,
+            openTabs,
           },
         })
-      }, [sessionId, project?.directory, activeTab, dbgBottomOpen, dbgBottomTab, sourceTreeExp, rawFileId, openSource])
+      }, [sessionId, project?.directory, activeTab, dbgBottomOpen, dbgBottomTab, sourceTreeExp, rawFileId, openSource, openTabs])
 
       // 进入「断点调试」时自动恢复上次打开的源码文件（树中选中高亮由 openSource 派生）：
       // 覆盖挂载后按持久化 Tab 恢复、切换工程后切回调试 Tab 等所有入口
@@ -1207,7 +1254,7 @@ window.__ModuleLoader__.load({
         }
         container.scrollTop += (rRect.top - cRect.top) - (container.clientHeight - rRect.height) / 2
         pendingRevealRef.current = ''
-      }, [openSource, sourceTree, sourceTreeExp, fsChildren, fsExpanded, fsRoots, dbgTreeKind, activeTab, effectiveViewMode, sidebarCollapsed])
+      }, [openSource, sourceTree, sourceTreeExp, fsChildren, fsExpanded, fsRoots, dbgTreeKind, treeRevealTick, activeTab, effectiveViewMode, sidebarCollapsed])
 
       function showToast(nextToast) {
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
@@ -1467,6 +1514,7 @@ window.__ModuleLoader__.load({
           })
           const res = await json('/debug/sources?' + query)
           setSourceFilesProject(targetProject.directory)
+          setSourceTreeProject(targetProject.directory)
 
           if (!Array.isArray(res.modules) && Array.isArray(res.files)) {
             const built = buildTreeFromFlatFiles(res.files)
@@ -1521,10 +1569,70 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // —— 目录树搜索：直接遍历文件系统，未点开的目录里的文件也能搜到 ——
+      async function searchFsFiles(targetProject, keyword) {
+        const q = String(keyword || '').trim()
+        if (!targetProject || !q) {
+          setFsSearch({ query: q, loading: false, entries: [], truncated: false })
+          return
+        }
+        setFsSearch(prev => ({ query: q, loading: true, entries: prev.query === q ? prev.entries : [], truncated: false }))
+        try {
+          const query = new URLSearchParams({
+            session: sessionId,
+            workspace,
+            project: targetProject.directory,
+            mode: 'fssearch',
+            q,
+          })
+          const res = await json('/debug/sources?' + query)
+          setFsSearch({
+            query: q,
+            loading: false,
+            entries: res.entries || [],
+            truncated: Boolean(res.truncated),
+          })
+        } catch (error) {
+          setFsSearch({ query: q, loading: false, entries: [], truncated: false })
+          setDebugError(error.message)
+        }
+      }
+
+      // 搜索结果里的目录：清空搜索并展开到该目录（与 IDE 的「定位」一致）
+      function revealFsDirResult(entry) {
+        if (!project || !entry?.path) return
+        setSourceQuery('')
+        setFsSearch({ query: '', loading: false, entries: [], truncated: false })
+        const roots = fsRoots || []
+        const normPath = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+        const root = roots.find(r => {
+          const rp = normPath(r.path)
+          const ep = normPath(entry.path)
+          return ep === rp || ep.startsWith(rp + '/')
+        })
+        if (!root) return
+        const chain = []
+        let cur = String(root.path)
+        const rest = String(entry.path).slice(String(root.path).length).split(/[\\/]/).filter(Boolean)
+        for (const seg of rest) {
+          cur = cur.replace(/[\\/]+$/, '') + '\\' + seg
+          chain.push(cur)
+        }
+        setFsExpanded(prev => {
+          const next = { ...prev, [root.path]: true }
+          for (const dir of chain) next[dir] = true
+          return next
+        })
+        void loadFsDir(root.path)
+        for (const dir of chain) void loadFsDir(dir)
+      }
+
       // —— IDEA 式目录树（目录/前台/配置文件全可见，按目录懒加载） ——
       async function loadFsDir(dirPath = '') {
         if (!project) return
-        setFsLoadingPath(dirPath || '<roots>')
+        const loadKey = dirPath || ''
+        setFsLoadingPaths(prev => ({ ...prev, [loadKey]: true }))
+        if (!dirPath) setFsRootsLoading(true)
         try {
           const query = new URLSearchParams({
             session: sessionId,
@@ -1549,7 +1657,13 @@ window.__ModuleLoader__.load({
         } catch (error) {
           setDebugError(error.message)
         } finally {
-          setFsLoadingPath('')
+          setFsLoadingPaths(prev => {
+            if (!(loadKey in prev)) return prev
+            const next = { ...prev }
+            delete next[loadKey]
+            return next
+          })
+          if (!dirPath) setFsRootsLoading(false)
         }
       }
 
@@ -1583,6 +1697,18 @@ window.__ModuleLoader__.load({
 
       // —— 目录树右键菜单：刷新 / 重命名 / 在资源管理器中打开 ——
       const fsParentOf = p => String(p || '').replace(/[\\/][^\\/]*$/, '')
+      // Java 源码根（src/main/java）字面前缀：包节点是扁平列表的一员，刷新时要重载整个源码根
+      const fsJavaRootOf = p => {
+        const raw = String(p || '')
+        const parts = raw.split(/[\\/]/)
+        const sepChar = raw.includes('\\') ? '\\' : '/'
+        for (let i = 0; i + 2 < parts.length; i++) {
+          if (parts[i].toLowerCase() === 'src' && parts[i + 1].toLowerCase() === 'main' && parts[i + 2].toLowerCase() === 'java') {
+            return { rootPath: parts.slice(0, i + 3).join(sepChar), pkg: parts.slice(i + 3).join('.') }
+          }
+        }
+        return null
+      }
       const fsPathIsUnder = (child, parent) => {
         const c = String(child || '').replace(/\\/g, '/').toLowerCase()
         const p = String(parent || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
@@ -1604,10 +1730,15 @@ window.__ModuleLoader__.load({
       }
 
       // 刷新：目录重新拉一层；文件重新拉其父目录（缓存一并失效，重命名/外部改动后可见）
+      // 包节点是扁平列表的一员，其父目录并不在树里，必须重载整个 java 源码根
       async function refreshFsEntry(entry) {
         if (!project || !entry?.path) return
         setFsMenu(null)
-        const targetDir = entry.dir ? entry.path : fsParentOf(entry.path)
+        const javaInfo = fsJavaRootOf(entry.path)
+        const isFlatPackage = Boolean(javaInfo && javaInfo.pkg)
+        const targetDir = isFlatPackage
+          ? javaInfo.rootPath
+          : (entry.dir ? entry.path : fsParentOf(entry.path))
         setFsChildren(prev => {
           const next = {}
           for (const [k, v] of Object.entries(prev)) {
@@ -1621,7 +1752,7 @@ window.__ModuleLoader__.load({
           return
         }
         await loadFsDir(targetDir)
-        if (entry.dir) setFsExpanded(prev => ({ ...prev, [entry.path]: true }))
+        if (entry.dir && !isFlatPackage) setFsExpanded(prev => ({ ...prev, [entry.path]: true }))
       }
 
       function startFsRename(entry) {
@@ -1695,7 +1826,35 @@ window.__ModuleLoader__.load({
             if (entry.dir && prev[from]) next[to] = true
             return next
           })
-          if (entry.dir) void loadFsDir(to)
+          // 已打开标签同步改名后的路径，避免标签指向旧路径
+          setOpenTabs(prev => prev.map(tab => {
+            if (!tab.fsPath || !fsPathIsUnder(tab.fsPath, from)) return tab
+            const nextPath = String(tab.fsPath).toLowerCase() === String(from).toLowerCase()
+              ? to
+              : to + String(tab.fsPath).slice(String(from).length)
+            const fileName = nextPath.split(/[\\/]/).filter(Boolean).at(-1) || tab.title
+            return {
+              ...tab,
+              fsPath: nextPath,
+              key: nextPath.toLowerCase(),
+              title: entry.dir ? tab.title : fileName,
+            }
+          }))
+          // 包节点属于扁平列表：改名后必须重载整个 java 源码根，否则行里还是旧包名
+          const renamedJava = entry.pkg ? fsJavaRootOf(to) : null
+          if (renamedJava && renamedJava.rootPath) {
+            setFsChildren(prev => {
+              const next = {}
+              for (const [key, value] of Object.entries(prev)) {
+                if (fsPathIsUnder(key, renamedJava.rootPath)) continue
+                next[key] = value
+              }
+              return next
+            })
+            void loadFsDir(renamedJava.rootPath)
+          } else if (entry.dir) {
+            void loadFsDir(to)
+          }
 
           // 已打开文件跟随改名（目录改名时同步改前缀），避免编辑器指向旧路径
           if (openSource?.fsPath && fsPathIsUnder(openSource.fsPath, from)) {
@@ -1710,6 +1869,48 @@ window.__ModuleLoader__.load({
         } finally {
           setFsRenameBusy(false)
         }
+      }
+
+      // —— 已打开文件标签：记录最近打开的文件，可在标签栏直接切回 ——
+      const tabKeyOf = source => {
+        if (!source) return ''
+        return source.fsPath
+          ? String(source.fsPath).toLowerCase()
+          : `${source.moduleName || ''}::${source.relativePath || ''}`
+      }
+
+      function rememberOpenTab(source) {
+        if (!source || source.notFound) return
+        const key = tabKeyOf(source)
+        if (!key) return
+        const segs = String(source.relativePath || '').split('/').filter(Boolean)
+        const title = source.textOnly
+          ? (source.fileName || segs.at(-1) || key)
+          : `${source.className || segs.at(-1)?.replace(/\.java$/, '') || 'source'}.java`
+        const entry = {
+          key,
+          title,
+          fsPath: source.fsPath || '',
+          moduleName: source.moduleName || '',
+          relativePath: source.relativePath || '',
+          textOnly: Boolean(source.textOnly),
+        }
+        setOpenTabs(prev => [entry, ...prev.filter(tab => tab.key !== key)].slice(0, OPEN_TAB_LIMIT))
+      }
+
+      function openTabEntry(tab) {
+        if (!project || !tab) return
+        if (tab.fsPath) void openFsPath(project, tab.fsPath)
+        else if (tab.relativePath) void openSourceFile(project, tab.moduleName, tab.relativePath, 0)
+      }
+
+      function closeTabEntry(event, tab) {
+        if (event) event.stopPropagation()
+        const isActive = tabKeyOf(openSource) === tab.key
+        const rest = openTabs.filter(item => item.key !== tab.key)
+        setOpenTabs(rest)
+        // 关闭当前文件时切到相邻标签，避免编辑器停在已关闭的文件上
+        if (isActive && rest.length) openTabEntry(rest[0])
       }
 
       // 右键菜单：点击外部、Esc、滚动即关闭
@@ -1780,19 +1981,19 @@ window.__ModuleLoader__.load({
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [dbgTreeKind, project?.directory])
 
-      // 目录树 reveal：打开/恢复文件后自动展开其祖先目录（按字面绝对路径逐级匹配，含 Junction）
-      useEffect(() => {
-        if (dbgTreeKind !== 'dir' || !openSource || openSource.notFound || !openSource.fsPath || !fsRoots.length) return
+      // 展开某文件的所有祖先目录（按字面绝对路径逐级匹配，含 Junction），并按需加载未缓存的层级
+      function expandAncestorsOfPath(targetFsPath) {
+        if (!targetFsPath || !fsRoots.length) return []
         const normP = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-        const target = normP(openSource.fsPath)
+        const target = normP(targetFsPath)
         const root = fsRoots.find(r => {
           const rp = normP(r.path)
           return target === rp || target.startsWith(rp + '/')
         })
-        if (!root) return
+        if (!root) return []
         const rootNorm = normP(root.path)
-        const relSegs = String(openSource.fsPath).replace(/\\/g, '/').slice(rootNorm.length + 1).split('/').filter(Boolean)
-        if (relSegs.length <= 1) return
+        const relSegs = String(targetFsPath).replace(/\\/g, '/').slice(rootNorm.length + 1).split('/').filter(Boolean)
+        if (relSegs.length <= 1) return []
         relSegs.pop()
         let cur = String(root.path)
         const chain = []
@@ -1801,18 +2002,46 @@ window.__ModuleLoader__.load({
           chain.push(cur)
         }
         setFsExpanded(prev => {
-          const next = { ...prev }
-          let changed = false
+          const next = { ...prev, [root.path]: true }
+          let changed = prev[root.path] !== true
           for (const dir of chain) if (next[dir] !== true) { next[dir] = true; changed = true }
           return changed ? next : prev
         })
-        for (const dir of chain) {
-          if (!fsChildren[dir]) void loadFsDir(dir)
+        for (const dir of [root.path, ...chain]) {
+          if (fsChildren[dir] === undefined) void loadFsDir(dir)
         }
+        return chain
+      }
+
+      // 树头「定位当前文件」：展开祖先并滚动到当前打开的文件（手动触发，可反复使用）
+      async function revealCurrentFileInTree() {
+        if (!openSource?.fsPath) return
+        if (sourceQuery.trim()) setSourceQuery('')
+        const chain = expandAncestorsOfPath(openSource.fsPath)
+        // 等待最后一级目录内容加载完成后再滚动定位
+        const parent = chain[chain.length - 1]
+        if (parent && fsChildren[parent] === undefined) await loadFsDir(parent)
+        pendingRevealRef.current = openSource.id || ''
+        setTreeRevealTick(tick => tick + 1)
+      }
+
+      // 目录树 reveal：打开/恢复文件后自动展开其祖先目录
+      useEffect(() => {
+        if (dbgTreeKind !== 'dir' || !openSource || openSource.notFound) return
+        expandAncestorsOfPath(openSource.fsPath)
         // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [dbgTreeKind, openSource?.fsPath, openSource?.notFound, fsRoots])
 
-      // 目录树 reveal 第二段：与下方 pendingReveal 定位 effect 共用，不再单独滚动
+      // 已展开但尚未加载过内容的目录自动补一次请求：定位时一次展开多层也能逐层填满，
+      // 否则渲染会把「未加载」误显示成「空目录」，文件永远定位不到
+      useEffect(() => {
+        if (dbgTreeKind !== 'dir' || !project) return
+        const missing = Object.keys(fsExpanded).filter(dir => fsExpanded[dir]
+          && fsChildren[dir] === undefined
+          && !fsLoadingPaths[dir])
+        for (const dir of missing) void loadFsDir(dir)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [fsExpanded, fsChildren, fsLoadingPaths, dbgTreeKind, project?.directory])
 
       const DBG_LINE_HEIGHT = 20
 
@@ -1911,6 +2140,7 @@ window.__ModuleLoader__.load({
 
       function applyOpenedSource(targetProject, res, scrollLine = 0) {
         setOpenSource(res)
+        rememberOpenTab(res)
         // 持久化快照：java 存模块+相对路径（恢复走源码定位），textOnly 存绝对路径（恢复按路径直接打开）
         openFileRef.current = !res || res.notFound
           ? null
@@ -2059,6 +2289,8 @@ window.__ModuleLoader__.load({
       const [updatePkgFolder, setUpdatePkgFolder] = useState(null)
       const [updatePkgChecked, setUpdatePkgChecked] = useState({})
       const [updatePkgResult, setUpdatePkgResult] = useState('')
+      // 打包失败时的构建输出：{ lines: 末尾若干行, file: 完整日志路径 }
+      const [updatePkgLog, setUpdatePkgLog] = useState(null)
       // 打包进行中 / 上次成功打包的输出目录：独立于弹窗存在，弹窗关闭后仍保持
       const [pkgRunning, setPkgRunning] = useState(false)
       const [pkgLastOutput, setPkgLastOutput] = useState('')
@@ -2081,6 +2313,7 @@ window.__ModuleLoader__.load({
         setUpdatePkgFolder(folderObj)
         setUpdatePkgChecked({})
         setUpdatePkgResult('')
+        setUpdatePkgLog(null)
         setModalError('')
         setModalMode('update-package')
       }
@@ -2134,6 +2367,21 @@ window.__ModuleLoader__.load({
             }),
           })
           const results = res.results || []
+          const failed = results.find(r => r.ok === false)
+          if (failed) {
+            // 失败时保留弹窗并展开构建输出，不再只给一个退出码
+            setUpdatePkgLog({ lines: failed.logTail || [], file: failed.logFile || '' })
+            setUpdatePkgResult('')
+            setModalError(`${failed.project}：${failed.error}`)
+            showToast({
+              type: 'error',
+              title: '更新打包失败',
+              message: `${failed.project}：${failed.error}${failed.logFile ? '（构建输出已在弹窗内展开）' : ''}`,
+            })
+            triggerRefresh()
+            return
+          }
+          setUpdatePkgLog(null)
           const jarCount = results.reduce((sum, r) => sum + (r.jars || []).length, 0)
           const firstOutput = results[0]?.outputDir || ''
           setUpdatePkgResult(results.map(r => `${r.project} → ${r.outputDir}`).join('\n'))
@@ -2340,12 +2588,12 @@ window.__ModuleLoader__.load({
         } else if (activeTab === 'raw' && (rawProject !== project.directory || rawLoadedFile !== rawFileId)) {
           void loadRawFile(project, rawFileId)
         } else if (activeTab === 'debug' && project.framework !== 'frontend') {
-          if (sourceFilesProject !== project.directory) {
-            if (sourceQuery.trim()) void loadSourceList(project, sourceQuery)
-            else void loadSourceTree(project)
+          // 类树按自身加载标记判断，不能复用搜索列表的 sourceFilesProject（否则切到「类」会空白）
+          if (sourceTreeProject !== project.directory) {
+            void loadSourceTree(project)
           }
         }
-      }, [effectiveViewMode, activeTab, project?.directory, rawFileId])
+      }, [effectiveViewMode, activeTab, project?.directory, rawFileId, sourceTreeProject])
 
       useEffect(() => {
         if (effectiveViewMode !== 'app' || !project || project.framework === 'frontend' || activeTab !== 'debug') return
@@ -2371,11 +2619,26 @@ window.__ModuleLoader__.load({
         if (effectiveViewMode !== 'app' || !project || project.framework === 'frontend' || activeTab !== 'debug') return
         const q = sourceQuery.trim()
         const timer = setTimeout(() => {
-          if (q) void loadSourceList(project, q)
-          else if (!sourceTree.modules.length || sourceFilesProject !== project.directory) void loadSourceTree(project)
+          if (q) {
+            // 目录形态走文件系统搜索（可命中未展开的目录），类形态走按类名/包名检索
+            if (dbgTreeKind === 'dir') void searchFsFiles(project, q)
+            else void loadSourceList(project, q)
+          } else {
+            setFsSearch({ query: '', loading: false, entries: [], truncated: false })
+            if (dbgTreeKind !== 'dir' && sourceTreeProject !== project.directory) void loadSourceTree(project)
+          }
         }, 180)
         return () => clearTimeout(timer)
-      }, [sourceQuery])
+      }, [sourceQuery, dbgTreeKind, project?.directory])
+
+      // 「类」视图首次进入（或切换工程后）必须主动加载类树，否则面板空白
+      useEffect(() => {
+        if (effectiveViewMode !== 'app' || !project || project.framework === 'frontend') return
+        if (activeTab !== 'debug' || dbgTreeKind !== 'class') return
+        if (sourceTreeProject === project.directory || sourceListLoading) return
+        void loadSourceTree(project)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [effectiveViewMode, activeTab, dbgTreeKind, project?.directory, sourceTreeProject, sourceListLoading])
 
       useEffect(() => {
         if (!project || project.framework === 'frontend' || !debugState?.paused || !debugState?.location?.className) {
@@ -3167,16 +3430,54 @@ window.__ModuleLoader__.load({
       // IDEA 式目录树渲染：根（war 工程 + 关联模块）→ 目录懒加载 → 文件点击打开
       function renderFsTree() {
         const q = sourceQuery.trim().toLowerCase()
-        const filterChildren = children => {
-          if (!q) return children || []
-          const keep = entry => entry.name.toLowerCase().includes(q)
-            || (entry.dir && (fsChildren[entry.path] || []).some(keep))
-          return (children || []).filter(keep)
+        // 有搜索词时展示文件系统搜索结果（不必先展开目录才能搜到文件）
+        if (q) {
+          if (fsSearch.loading && fsSearch.query !== q) {
+            return h('div', { style: { padding: '8px', fontSize: '12px', color: 'var(--f10-faint)' } }, '正在搜索文件名…')
+          }
+          if (fsSearch.query === q && fsSearch.loading) {
+            return h('div', { style: { padding: '8px', fontSize: '12px', color: 'var(--f10-faint)' } }, `正在搜索「${q}」…`)
+          }
+          if (!fsSearch.entries.length) {
+            return h('div', { style: { padding: '8px', fontSize: '12px', color: 'var(--f10-faint)' } }, `未找到名称包含「${q}」的文件或目录。`)
+          }
+          return h('div', { className: 'f10-fs-results' },
+            fsSearch.entries.map(entry => {
+              const isSelected = !entry.dir && openSource?.fsPath
+                && String(openSource.fsPath).replace(/\\/g, '/').toLowerCase()
+                  === String(entry.path).replace(/\\/g, '/').toLowerCase()
+              return h('button', {
+                type: 'button',
+                key: entry.path,
+                className: 'f10-dbg-tree-row',
+                'data-selected': isSelected ? 'true' : 'false',
+                title: entry.path,
+                onContextMenu: event => openFsMenu(event, entry),
+                onClick: () => {
+                  fsActiveRef.current = entry
+                  if (entry.dir) revealFsDirResult(entry)
+                  else {
+                    void openFsFile(entry)
+                    setMobileListOpen(false)
+                  }
+                },
+              },
+              h('span', { className: 'f10-dbg-tree-caret', style: { visibility: 'hidden' } }, icon('chevron')),
+              icon(entry.dir ? 'folder' : 'file'),
+              h('span', { className: 'f10-dbg-tree-label' }, entry.name),
+              h('span', { className: 'f10-dbg-tree-sub', title: `${entry.root}/${entry.rel}` }, `${entry.root}/${entry.rel}`))
+            }),
+            fsSearch.truncated
+              ? h('div', { style: { padding: '6px 8px', fontSize: '11px', color: 'var(--f10-warn)' } }, `结果较多，仅显示前 ${fsSearch.entries.length} 项，请输入更精确的关键词。`)
+              : null)
         }
+        const filterChildren = children => children || []
         const renderNode = (entry, depth) => {
           const open = Boolean(fsExpanded[entry.path])
           const children = fsChildren[entry.path]
-          const loading = fsLoadingPath === entry.path
+          // children === undefined 表示还没加载过：显示「加载目录…」，由补加载 effect 发起请求，
+          // 不能当作空目录，否则定位时展开的层级会被误判成空
+          const loading = Boolean(fsLoadingPaths[entry.path])
           const normFsPath = p => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
           const isSelected = !entry.dir && openSource?.fsPath
             && normFsPath(openSource.fsPath) === normFsPath(entry.path)
@@ -3210,8 +3511,7 @@ window.__ModuleLoader__.load({
               icon(entry.dir ? 'folder' : 'file'),
               renaming
                 ? h('input', {
-                  className: 'f10-dbg-rename',
-                  value: fsRenameValue,
+                  className: 'f10-dbg-rename',                  value: fsRenameValue,
                   disabled: fsRenameBusy,
                   onMouseDown: event => event.stopPropagation(),
                   onClick: event => event.stopPropagation(),
@@ -3236,7 +3536,10 @@ window.__ModuleLoader__.load({
                     else el.select()
                   },
                 })
-                : h('span', { className: 'f10-dbg-tree-label' }, entry.name),
+                : h('span', {
+                  className: 'f10-dbg-tree-label' + (entry.pkg ? ' f10-dbg-tree-label--pkg' : ''),
+                  title: entry.pkg ? `${entry.pkg}（${entry.path}）` : undefined,
+                }, entry.name),
               // 行尾「⋯」：右键被宿主吞掉时的备用入口，悬停/聚焦时出现
               h('span', {
                 className: 'f10-dbg-tree-more',
@@ -3253,14 +3556,14 @@ window.__ModuleLoader__.load({
               }, '⋯')),
             open && entry.dir
               ? h('div', { className: 'f10-dbg-tree-group' },
-                loading
+                (loading || children === undefined)
                   ? h('div', { style: { padding: '4px 6px', fontSize: '11.5px', color: 'var(--f10-faint)' } }, '加载目录…')
                   : (filterChildren(children).length
                     ? filterChildren(children).map(child => renderNode(child, depth + 1))
                     : h('div', { style: { padding: '4px 6px', fontSize: '11.5px', color: 'var(--f10-faint)' } }, '空目录')))
               : null)
         }
-        if (fsLoadingPath === '<roots>') {
+        if (fsRootsLoading) {
           return h('div', { style: { padding: '8px', fontSize: '12px', color: 'var(--f10-faint)' } }, '正在扫描工程目录…')
         }
         if (!fsRoots.length) {
@@ -3321,28 +3624,38 @@ window.__ModuleLoader__.load({
             disabled: sourceListLoading,
             title: '重新扫描模块与源码',
             onClick: () => {
+              if (dbgTreeKind === 'dir') {
+                setFsChildren({})
+                if (sourceQuery.trim()) void searchFsFiles(project, sourceQuery)
+                else void loadFsDir('')
+                return
+              }
               if (sourceQuery.trim()) void loadSourceList(project, sourceQuery)
-              else void loadSourceTree(project)
+              else {
+                setSourceTreeProject('')
+                void loadSourceTree(project)
+              }
             },
-          }, icon('refresh'))),
+          }, icon('refresh')),
+          h('button', {
+            type: 'button',
+            className: 'f10-mini-btn f10-mini-btn--ghost',
+            title: '收起全部目录，回到根节点视图',
+            onClick: () => setFsExpanded({}),
+          }, icon('fold')),
+          h('button', {
+            type: 'button',
+            className: 'f10-mini-btn f10-mini-btn--ghost',
+            disabled: !openSource?.fsPath,
+            title: '定位当前打开的文件（自动展开并滚动到该文件）',
+            onClick: () => { void revealCurrentFileInTree() },
+          }, icon('target'))),
         h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' } },
           h('span', {
             style: { fontSize: '12.5px', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
             title: project.directory,
           }, project.name || '工程源码'),
           h('span', { className: 'f10-badge' }, `${sourceTree.rootCount || sourceFiles.rootCount || 0} 模块`)),
-        h('div', { style: { display: 'flex', gap: '4px', padding: '2px 0' } },
-          [['dir', '目录'], ['class', '类']].map(([kind, label]) => h('button', {
-            type: 'button',
-            key: kind,
-            className: 'f10-pill',
-            'aria-pressed': dbgTreeKind === kind ? 'true' : 'false',
-            style: { flex: '1 1 auto' },
-            title: kind === 'dir'
-              ? 'IDEA 式目录结构：模块、前台 webapp、配置文件全部可见，点击文本文件直接预览'
-              : '按「模块 → 包 → 类」展示 Java 源码，便于按类定位断点',
-            onClick: () => setDbgTreeKind(kind),
-          }, label))),
         h('div', { className: 'f10-search' },
           icon('search'),
           h('input', {
@@ -3634,7 +3947,7 @@ window.__ModuleLoader__.load({
                       : '打包勾选的依赖模块 jar 与前台资源到工作空间/_docs/更新文档 目录（war 工程本身不打包）',
                     onClick: () => {
                       // 打包中或已有结果：重开弹窗并保留当前进度/结果；否则全新打开
-                      if (pkgRunning || updatePkgResult) {
+                      if (pkgRunning || updatePkgResult || updatePkgLog) {
                         setModalError('')
                         setModalMode('update-package')
                       } else {
@@ -3962,6 +4275,30 @@ window.__ModuleLoader__.load({
                   h('span', null, debugError || dbg.error || actionError || connectionError || runtime?.error)) : null,
 
               h('div', { className: 'f10-dbg-editor' },
+                // 已打开文件标签栏：最近打开的在最前，点击切换、× 关闭
+                openTabs.length ? h('div', { className: 'f10-filetabs', role: 'tablist', 'aria-label': '已打开文件' },
+                  openTabs.map(tab => {
+                    const activeKey = tabKeyOf(openSource)
+                    const isActive = activeKey === tab.key
+                    return h('div', {
+                      key: tab.key,
+                      className: 'f10-filetabs-item',
+                      'data-active': isActive ? 'true' : 'false',
+                      role: 'tab',
+                      'aria-selected': isActive ? 'true' : 'false',
+                      title: tab.fsPath || `${tab.moduleName}/${tab.relativePath}`,
+                      onClick: () => { if (!isActive) openTabEntry(tab) },
+                    },
+                    icon(tab.textOnly ? 'file' : 'debug'),
+                    h('span', { className: 'f10-filetabs-label' }, tab.title),
+                    h('button', {
+                      type: 'button',
+                      className: 'f10-filetabs-close',
+                      title: '关闭该文件标签',
+                      'aria-label': `关闭 ${tab.title}`,
+                      onClick: event => closeTabEntry(event, tab),
+                    }, icon('close')))
+                  })) : null,
                 h('div', { className: 'f10-dbg-pane-head' },
                   h('div', { className: 'f10-dbg-head-left' },
                     openSource
@@ -4657,6 +4994,21 @@ window.__ModuleLoader__.load({
 
           activeTab === 'logs' ? h('div', { className: 'f10-body' },
             h('div', { className: 'f10-log-tools' },
+              h('div', { className: 'f10-seg', role: 'group', 'aria-label': '日志来源' },
+                [['runtime', `容器日志${runtimeLogLines.length ? ` (${runtimeLogLines.length})` : ''}`],
+                  ['main', `main 调试${mainDebugBlocks.length ? ` (${mainDebugBlocks.length})` : ''}`],
+                  ['all', '全部']].map(([kind, label]) => h('button', {
+                  type: 'button',
+                  key: kind,
+                  className: 'f10-seg-item',
+                  'aria-pressed': logSource === kind ? 'true' : 'false',
+                  title: kind === 'runtime'
+                    ? '只看运行时（Tomcat/Maven 容器、服务端）输出'
+                    : kind === 'main'
+                      ? '只看 main 调试进程（Rebel Debug 启动的主类）输出'
+                      : '容器日志与 main 调试输出按到达顺序拼接',
+                  onClick: () => setLogSource(kind),
+                }, label))),
               h('div', { className: 'f10-search f10-log-search' },
                 icon('search'),
                 h('input', {
@@ -5233,7 +5585,31 @@ window.__ModuleLoader__.load({
                 type: 'button',
                 className: 'f10-btn f10-btn--sm',
                 onClick: () => { void openLocalFolder(pkgLastOutput) },
-              }, icon('folder'), '打开目录') : null) : null),
+              }, icon('folder'), '打开目录') : null) : null,
+            // 打包失败：直接展开本次 Maven 输出尾部，并提供日志文件路径与复制/打开入口
+            updatePkgLog ? h('div', { className: 'f10-pkg-log' },
+              h('div', { className: 'f10-pkg-log-head' },
+                h('span', { className: 'f10-pkg-log-title' }, '构建输出（失败原因通常在这里）'),
+                h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center' } },
+                  h('button', {
+                    type: 'button',
+                    className: 'f10-btn f10-btn--sm',
+                    onClick: async () => {
+                      try { await navigator.clipboard.writeText(updatePkgLog.lines.join('\n')) }
+                      catch { setModalError('无法写入剪贴板，可选中文本手动复制。') }
+                    },
+                  }, icon('copy'), '复制'),
+                  updatePkgLog.file ? h('button', {
+                    type: 'button',
+                    className: 'f10-btn f10-btn--sm',
+                    title: updatePkgLog.file,
+                    onClick: () => { void openLocalFolder(updatePkgLog.file.replace(/[\\/][^\\/]*$/, '')) },
+                  }, icon('folder'), '打开日志目录') : null)),
+              updatePkgLog.file
+                ? h('div', { className: 'f10-pkg-log-path', title: updatePkgLog.file }, `完整日志：${updatePkgLog.file}`)
+                : h('div', { className: 'f10-pkg-log-path' }, '完整日志已写入该工程「运行日志」'),
+              h('pre', { className: 'f10-pkg-log-body' },
+                updatePkgLog.lines.length ? updatePkgLog.lines.join('\n') : '（未捕获到构建输出，请查看对应工程的「运行日志」）')) : null),
           h('div', { className: 'f10-modal-foot' },
             h('button', { type: 'button', className: 'f10-btn', onClick: () => setModalMode('') }, '取消'),
             h('button', {

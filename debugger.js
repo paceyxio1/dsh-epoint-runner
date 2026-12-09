@@ -387,7 +387,68 @@ function fsRootForLiteralPath(roots, targetPath) {
   }) || null
 }
 
-/** IDEA 式目录树：dir 为空返回根列表（war 工程 + 关联模块），否则返回该目录一层内容（目录在前、名称排序） */
+/**
+ * 解析路径所在的 Java 源码根（src/main/java）：
+ * 返回根目录字面路径与该路径对应的点分包名（根自身包名为空）。
+ * @param targetPath - 任意目录字面路径
+ * @returns 位于源码根下时为 { rootPath, pkg }，否则 null
+ */
+function javaSourceRootOf(targetPath) {
+  const raw = String(targetPath || '')
+  const parts = raw.split(/[\\/]/)
+  const sepChar = raw.includes('\\') ? '\\' : '/'
+  for (let i = 0; i + 2 < parts.length; i++) {
+    if (parts[i].toLowerCase() === 'src' && parts[i + 1].toLowerCase() === 'main' && parts[i + 2].toLowerCase() === 'java') {
+      return {
+        rootPath: parts.slice(0, i + 3).join(sepChar),
+        pkg: parts.slice(i + 3).join('.'),
+      }
+    }
+  }
+  return null
+}
+
+const FS_JAVA_PKG_MAX = 2000
+const FS_JAVA_PKG_MAX_DEPTH = 24
+
+/**
+ * 一次性列出 Java 源码根下的所有包（IDEA Flatten Packages 的扁平列表）：
+ * 只要目录下直接存在文件就视为一个包，上层中间目录不再逐层展示。
+ * @param javaRoot - src/main/java 的字面路径
+ * @returns 包条目（全包名为 name）与是否因数量上限被截断
+ */
+async function listJavaPackagesFlat(javaRoot) {
+  const packages = []
+  let truncated = false
+
+  async function walk(dir, pkgParts, depth) {
+    if (truncated || depth > FS_JAVA_PKG_MAX_DEPTH) return
+    const list = await readdir(dir, { withFileTypes: true }).catch(() => null)
+    if (!list) return
+    const hasFiles = list.some(entry => !entry.isDirectory() && !FS_SKIP_NAMES.has(entry.name))
+    if (hasFiles && pkgParts.length) {
+      if (packages.length >= FS_JAVA_PKG_MAX) {
+        truncated = true
+        return
+      }
+      const pkg = pkgParts.join('.')
+      packages.push({ name: pkg, path: dir, dir: true, pkg })
+    }
+    for (const entry of list) {
+      if (!entry.isDirectory() || FS_SKIP_NAMES.has(entry.name)) continue
+      await walk(join(dir, entry.name), [...pkgParts, entry.name], depth + 1)
+    }
+  }
+
+  await walk(javaRoot, [], 0)
+  packages.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+  return { packages, truncated }
+}
+
+/**
+ * IDEA 式目录树：dir 为空返回根列表（war 工程 + 关联模块），否则返回该目录一层内容（目录在前、名称排序）。
+ * src/main/java 采用扁平包视图：源码根下一次列出全部包，包内只返回文件、不再嵌套子目录。
+ */
 export async function listFsDir(project, dirPath = '') {
   const raw = String(dirPath || '').trim()
   if (!raw) {
@@ -400,6 +461,22 @@ export async function listFsDir(project, dirPath = '') {
   if (!root) throw new Error('目录超出工程范围')
   const dirEntries = await readdir(wanted, { withFileTypes: true }).catch(() => null)
   if (!dirEntries) throw new Error('目录不存在或无法访问：' + wanted)
+
+  const javaInfo = javaSourceRootOf(wanted)
+  const plainFiles = () => dirEntries
+    .filter(entry => !entry.isDirectory() && !FS_SKIP_NAMES.has(entry.name))
+    .map(entry => ({ name: entry.name, path: join(wanted, entry.name), dir: false }))
+
+  // Java 源码根：扁平列出全部包（每个包一行全包名），并保留根目录下的默认包文件
+  if (javaInfo && javaInfo.rootPath.toLowerCase() === wanted.toLowerCase()) {
+    const { packages, truncated } = await listJavaPackagesFlat(wanted)
+    return { dir: wanted, javaRoot: wanted, entries: [...packages, ...plainFiles()], truncated }
+  }
+  // 包目录：只返回该包下的文件，子目录已在上面的扁平列表中出现，不再嵌套
+  if (javaInfo && javaInfo.pkg) {
+    return { dir: wanted, javaRoot: javaInfo.rootPath, pkg: javaInfo.pkg, entries: plainFiles() }
+  }
+
   const entries = []
   for (const entry of dirEntries) {
     if (FS_SKIP_NAMES.has(entry.name)) continue
@@ -417,8 +494,69 @@ export async function listFsDir(project, dirPath = '') {
   return { dir: wanted, entries }
 }
 
-/** 文本缓冲解码：UTF-8 优先，出现替换符时尝试 GBK（Epoint 老配置常见） */
-function decodeTextBuffer(buf) {
+/** 目录树搜索跳过的重目录：命中概率低且规模大/无意义 */
+const FS_SEARCH_SKIP_DIRS = new Set(['.git', '.svn', '.idea', 'node_modules', 'target', '.settings', '.gradle'])
+const FS_SEARCH_MAX_DEPTH = 12
+const FS_SEARCH_MAX_RESULTS = 300
+
+/**
+ * 目录树全文搜索：不依赖前端已展开的层级，直接遍历工程范围内的文件系统，
+ * 让「还没点开的目录」里的文件名也能被搜到（对应懒加载树搜不到文件的问题）。
+ * @param project - 当前工程（含 war 目录与关联模块）
+ * @param query - 用户输入的子串，忽略大小写
+ * @param limit - 结果上限，超出时置 truncated
+ * @returns 命中条目（目录在前、名称排序）与是否被截断
+ */
+export async function searchFsEntries(project, query, limit = FS_SEARCH_MAX_RESULTS) {
+  const q = String(query || '').trim().toLowerCase()
+  if (!q) return { query: '', entries: [], truncated: false }
+  const roots = await collectFsRoots(project)
+  const entries = []
+  let truncated = false
+
+  async function walk(dir, depth, root) {
+    if (truncated || depth > FS_SEARCH_MAX_DEPTH) return
+    const list = await readdir(dir, { withFileTypes: true }).catch(() => null)
+    if (!list) return
+    for (const entry of list) {
+      if (truncated) return
+      if (FS_SKIP_NAMES.has(entry.name)) continue
+      const childPath = join(dir, entry.name)
+      let isDir = entry.isDirectory()
+      if (!isDir && entry.isSymbolicLink()) {
+        // Junction（webapp/knowledge）按目录继续遍历
+        isDir = await readdir(childPath, { withFileTypes: true }).then(() => true, () => false)
+      }
+      if (entry.name.toLowerCase().includes(q)) {
+        if (entries.length >= limit) {
+          truncated = true
+          return
+        }
+        entries.push({
+          name: entry.name,
+          path: childPath,
+          dir: isDir,
+          root: root.name,
+          rel: relative(root.path, childPath).replace(/\\/g, '/'),
+        })
+      }
+      if (isDir && !FS_SEARCH_SKIP_DIRS.has(entry.name.toLowerCase())) {
+        await walk(childPath, depth + 1, root)
+      }
+    }
+  }
+
+  for (const root of roots) {
+    await walk(root.path, 0, root)
+    if (truncated) break
+  }
+  entries.sort((a, b) => (a.dir === b.dir)
+    ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+    : (a.dir ? -1 : 1))
+  return { query, entries, truncated }
+}
+
+/** 文本缓冲解码：UTF-8 优先，出现替换符时尝试 GBK（Epoint 老配置常见） */function decodeTextBuffer(buf) {
   const utf8 = buf.toString('utf8')
   if (!utf8.includes('\uFFFD')) return { content: utf8, encoding: 'utf8' }
   try {

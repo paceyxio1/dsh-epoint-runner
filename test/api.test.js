@@ -436,6 +436,47 @@ test('debugger HTTP endpoints list/read java sources, manage preset breakpoints,
   const fsDirJson = await fsDirRes.json()
   assert.ok(fsDirJson.entries.some(e => e.name === 'main' && e.dir))
 
+  // src/main/java 采用扁平包视图：根下一次列出全部包（全包名单行），包内不再嵌套子目录
+  const fspkgRes = await call(
+    `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=fs&dir=${encodeURIComponent(join(project, 'src', 'main', 'java'))}`,
+    'GET',
+  )
+  assert.equal(fspkgRes.status, 200)
+  const fspkgJson = await fspkgRes.json()
+  assert.equal(fspkgJson.javaRoot, join(project, 'src', 'main', 'java'))
+  const pkgEntry = fspkgJson.entries.find(e => e.dir)
+  assert.equal(pkgEntry.name, 'com.demo')
+  assert.equal(pkgEntry.pkg, 'com.demo')
+  assert.equal(pkgEntry.path, join(project, 'src', 'main', 'java', 'com', 'demo'))
+  // 展开合并后的包节点：只有类文件，没有子目录
+  const fspkgChildrenRes = await call(
+    `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=fs&dir=${encodeURIComponent(pkgEntry.path)}`,
+    'GET',
+  )
+  const fspkgChildrenJson = await fspkgChildrenRes.json()
+  assert.equal(fspkgChildrenJson.pkg, 'com.demo')
+  assert.ok(fspkgChildrenJson.entries.some(e => e.name === 'HelloAction.java' && e.dir === false))
+  assert.equal(fspkgChildrenJson.entries.some(e => e.dir), false)
+
+  // 目录树搜索：直接遍历文件系统，未展开的深层目录里的文件也要能命中
+  const fsSearchRes = await call(
+    `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=fssearch&q=Hello`,
+    'GET',
+  )
+  assert.equal(fsSearchRes.status, 200)
+  const fsSearchJson = await fsSearchRes.json()
+  const helloHit = fsSearchJson.entries.find(e => e.name === 'HelloAction.java')
+  assert.ok(helloHit, '深层目录中的文件未被搜索命中')
+  assert.equal(helloHit.dir, false)
+  assert.equal(helloHit.rel, 'src/main/java/com/demo/HelloAction.java')
+  assert.ok(helloHit.root.length > 0)
+  const fsSearchMissRes = await call(
+    `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=fssearch&q=NoSuchNameXyz`,
+    'GET',
+  )
+  const fsSearchMissJson = await fsSearchMissRes.json()
+  assert.equal(fsSearchMissJson.entries.length, 0)
+
   const fsJavaRes = await call(
     `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=file&path=${encodeURIComponent(join(project, 'src', 'main', 'java', 'com', 'demo', 'HelloAction.java'))}`,
     'GET',

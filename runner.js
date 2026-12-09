@@ -2092,6 +2092,18 @@ export function createRunner({
     return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date())
   }
 
+  /** 日志文件名用的时间戳：yyyyMMdd-HHmmss（上海时区），避免同目录多次打包互相覆盖 */
+  function shanghaiTimeString() {
+    const parts = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date())
+    const pick = type => parts.find(part => part.type === type)?.value || '00'
+    return `${pick('year')}${pick('month')}${pick('day')}-${pick('hour')}${pick('minute')}${pick('second')}`
+  }
+
   async function copyWebappCounted(srcDir, destDir) {
     let count = 0
     await mkdir(destDir, { recursive: true })
@@ -2170,6 +2182,7 @@ export function createRunner({
     if (run.compiling) throw new Error('正在执行热编译，请稍候')
     run.compiling = true
     const logPrefix = '[更新打包]'
+    const logStart = run.logs.length
     append(run, `${logPrefix} 开始更新打包（${picked.length} 个模块${wantedConfigs.length ? `，${wantedConfigs.length} 个配置文件` : ''}），war 工程本身不打包。`)
     try {
       const env = buildMavenEnv({
@@ -2244,7 +2257,34 @@ export function createRunner({
       const summary = `更新打包完成（${jars.length} 个 jar${webappFiles ? `，前台资源 ${webappFiles} 个文件` : ''}${configFiles.length ? `，工程配置 ${configFiles.length} 个` : ''}）→ ${outputDir}`
       recordEvent(run, 'ok', summary)
       append(run, `${logPrefix} ${summary}`)
-      return { outputDir, jars, webappFiles, webappModules, configFiles, skippedConfigs }
+      return { ok: true, outputDir, jars, webappFiles, webappModules, configFiles, skippedConfigs }
+    } catch (error) {
+      // 打包失败：把本次 Maven 输出尾部带回前端（弹窗可直接展开看），并落盘一份完整日志
+      const tail = run.logs.slice(logStart).slice(-240)
+      let logFile = ''
+      try {
+        const baseDir = folderPath || project.groupPath || win32.dirname(project.directory)
+        const logDir = win32.join(baseDir, '_docs', '更新文档', shanghaiDateString())
+        await mkdir(logDir, { recursive: true })
+        logFile = win32.join(logDir, `打包日志-${shanghaiTimeString()}.log`)
+        const body = [
+          `工程：${project.name || project.directory}`,
+          `时间：${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}`,
+          `模块：${picked.map(item => item.name || item.artifactId || win32.basename(item.directory)).join(', ') || '(仅配置文件)'}`,
+          `错误：${error.message}`,
+          '',
+          '———— 构建输出 ————',
+          ...run.logs.slice(logStart),
+          '',
+        ].join('\n')
+        await writeFile(logFile, body, 'utf8')
+      } catch {
+        // 日志落盘失败不影响把尾部输出返回给前端
+        logFile = ''
+      }
+      recordEvent(run, 'error', error.message)
+      append(run, `${logPrefix} 打包失败：${error.message}（完整输出见「运行日志」${logFile ? `，或 ${logFile}` : ''}）`)
+      return { ok: false, error: error.message, logTail: tail, logFile }
     } finally {
       run.compiling = false
     }

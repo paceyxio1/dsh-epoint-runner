@@ -26,6 +26,7 @@ import {
   renameProjectPath,
   resolveProjectPath,
   saveProjectFile,
+  searchFsEntries,
   writeSourceFile,
 } from './debugger.js'
 
@@ -1017,6 +1018,10 @@ export function apply(ctx, options = {}) {
     }
     if (query.get('mode') === 'fs') {
       return json(await listFsDir(found.project, query.get('dir') || ''))
+    }
+    if (query.get('mode') === 'fssearch') {
+      // 目录树搜索：遍历文件系统而不是只看已展开的层级，未点开的目录里的文件也能命中
+      return json(await searchFsEntries(found.project, query.get('q') || ''))
     }
     if (query.get('mode') === 'file') {
       return json(await readProjectFile(found.project, query.get('path') || ''))
