@@ -857,6 +857,79 @@ test('F9 hot-compile syncs changed module classes into the war output directory'
   assert.equal(res.compileState.status, 'ok')
   const synced = await readFile(join(warDir, 'target', 'classes', 'com', 'demo', 'OrderAction.class'), 'utf8')
   assert.equal(synced, 'v2-classes')
+  // 热编译结束后必须重新补写 rebel.xml（war 的 compile 会触发 jrebel-maven-plugin 重新生成并覆盖模块目录）
+  const rebelXml = await readFile(join(warDir, 'target', 'classes', 'rebel.xml'), 'utf8')
+  assert.ok(rebelXml.includes('jingjia_HACF.action/target/classes'))
+  await runner.dispose()
+})
+
+test('F9 embedded war start syncs module classes into war output so JRebel can bind them', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-f9-startsync-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const warDir = join(root, 'war-app')
+  const modDir = join(root, 'jingjia_HACF.action')
+  await mkdir(join(modDir, 'target', 'classes', 'com', 'demo'), { recursive: true })
+  await writeFile(join(modDir, 'target', 'classes', 'com', 'demo', 'OrderAction.class'), 'v2-classes')
+
+  const app = {
+    ...f9Project,
+    directory: warDir,
+    runMode: 'deploy',
+    port: 8089,
+    contextPath: '/EpointBid_JingJia/',
+    maven: {
+      ...f9Project.maven,
+      runMode: 'deploy',
+      tomcatPortSource: 'property',
+      relatedModules: [
+        { name: 'jingjia_HACF.action', artifactId: 'jingjia_HACF.action', packaging: 'jar', directory: modDir },
+      ],
+      toolchain: { ...f9Toolchain },
+    },
+  }
+  const { runner, commands } = fixture({
+    checkMavenLauncher: async () => {},
+    checkJavaHome: async () => {},
+    checkFileExists: async () => {},
+    async getEnvironment() {
+      return {
+        effective: {
+          f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } },
+          defaults: { debugPort: 5005 },
+        },
+      }
+    },
+    async spawnTerminal(spec) {
+      const output = new PassThrough()
+      let exit
+      const done = new Promise(resolve => { exit = resolve })
+      const child = {
+        output, done, signals: 0, forced: 0,
+        exit(code) { output.end(); exit({ exitCode: code }) },
+        async signalForeground() { child.signals++; child.exit(130) },
+        async terminate() { child.forced++; child.exit(1) },
+      }
+      commands.push(spec)
+      if (spec.argv.includes('compile') || spec.argv.includes('install')) {
+        setImmediate(() => child.exit(0))
+      }
+      return child
+    },
+  })
+
+  await runner.start(app, { debug: true, debugPort: 5007 })
+
+  let syncedContent = null
+  for (let i = 0; i < 200 && syncedContent === null; i++) {
+    await tick()
+    syncedContent = await readFile(join(warDir, 'target', 'classes', 'com', 'demo', 'OrderAction.class'), 'utf8').catch(() => null)
+  }
+  // 启动流程必须把模块 class 同步进 war 输出目录（WEB-INF/classes），否则 webapp 类加载器
+  // 从仓库 jar 加载模块类并永久绑定，热编译同步的新 class 永远不会被 JRebel 重载
+  assert.equal(syncedContent, 'v2-classes')
+  const rebelXml = await readFile(join(warDir, 'target', 'classes', 'rebel.xml'), 'utf8')
+  assert.ok(rebelXml.includes('jingjia_HACF.action/target/classes'))
+  assert.ok(commands.some(c => c.argv.includes('org.apache.tomcat.maven:tomcat7-maven-plugin:2.2:run')))
   await runner.dispose()
 })
 

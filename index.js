@@ -18,9 +18,12 @@ import { createUpdateChecker } from './update.js'
 import {
   createDebuggerManager,
   findSourceForLocation,
+  listFsDir,
   listSourceFiles,
   listSourceTree,
+  readProjectFile,
   readSourceFile,
+  saveProjectFile,
   writeSourceFile,
 } from './debugger.js'
 
@@ -1010,6 +1013,12 @@ export function apply(ctx, options = {}) {
     if (query.get('mode') === 'tree') {
       return json(await listSourceTree(found.project, moduleName))
     }
+    if (query.get('mode') === 'fs') {
+      return json(await listFsDir(found.project, query.get('dir') || ''))
+    }
+    if (query.get('mode') === 'file') {
+      return json(await readProjectFile(found.project, query.get('path') || ''))
+    }
     return json(await listSourceFiles(found.project, query.get('q') || ''))
   })
 
@@ -1070,6 +1079,11 @@ export function apply(ctx, options = {}) {
     if (body?.action === 'save-source') {
       const saved = await writeSourceFile(project, body.moduleName || '', body.relativePath, body.content)
       return json({ saved, debug: debuggerManager.state(project.directory) })
+    }
+    if (body?.action === 'save-file') {
+      // 目录树打开的非 java 文件（webapp/配置/pom 等）：写回并热部署资源到 target/classes
+      const savedFile = await saveProjectFile(project, body.path || '', body.content)
+      return json({ savedFile, debug: debuggerManager.state(project.directory) })
     }
     if (body?.action === 'compile-file') {
       // 调试页保存后的单文件热编译：javac 只编译当前 .java，输出到所属模块 target/classes

@@ -513,6 +513,33 @@ export function createRunner({
     if (run.events.length > 20) run.events.shift()
   }
 
+  /**
+   * 启动前把关联模块 class 增量同步进 war 输出目录（纯文件拷贝，毫秒级）：
+   * JRebel 在类首次加载时才把它绑定到 rebel.xml 监控目录；若启动时 war 输出目录（WEB-INF/classes）没有该类，
+   * webapp 类加载器会从仓库 jar 加载并永久绑定（不可热重载），之后热编译同步的新 class 永远不会生效。
+   */
+  async function syncWarClassesBeforeStart(run, project) {
+    const related = (project.maven?.relatedModules || []).filter(mod => mod && mod.packaging !== 'pom' && mod.directory)
+    if (!related.length) return
+    try {
+      const synced = await syncModuleClassesIntoWarOutput(win32.join(project.directory, 'target', 'classes'), related)
+      if (synced > 0) {
+        recordEvent(run, 'info', `启动前已同步 ${synced} 个模块 class 到 war 输出目录，模块 class 才能被 JRebel 热重载`)
+      } else if (run.jrebel) {
+        const missing = []
+        for (const mod of related) {
+          const info = await stat(win32.join(mod.directory, 'target', 'classes')).catch(() => null)
+          if (!info) missing.push(mod.artifactId || mod.name || '模块')
+        }
+        if (missing.length === related.length) {
+          recordEvent(run, 'warn', `关联模块尚未编译（${missing.join('、')} 缺少 target/classes），模块类将从仓库 jar 加载且无法热重载；请先点一次「热编译」或勾选「启动前同步模块」`)
+        }
+      }
+    } catch (error) {
+      append(run, `${logTag(run)} 模块 class 预同步失败：${message(error)}`, false)
+    }
+  }
+
   function append(run, text, isBackendRun = true) {
     const line = stripVTControlCharacters(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trimEnd()
     if (!line) return
@@ -1183,6 +1210,8 @@ export function createRunner({
           const synced = await syncPrebuild()
           if (!synced || run.controller.signal.aborted) return null
 
+          await syncWarClassesBeforeStart(run, project)
+
           // 打包前补写 rebel.xml：把关联模块目录写进 classpath，随 war 一起部署，模块 class 才可热重载
           try {
             const addedDirs = await patchWarRebelXml(win32.join(project.directory, 'target', 'classes'), project.maven?.relatedModules)
@@ -1248,6 +1277,8 @@ export function createRunner({
 
         const synced = await syncPrebuild()
         if (!synced || run.controller.signal.aborted) return null
+
+        await syncWarClassesBeforeStart(run, project)
 
         // JRebel 只在 JVM 启动时读取一次 rebel.xml：补写关联模块目录后，
         // 热编译同步到 war 输出目录（或模块自身 target/classes）的 class 才会被重载
@@ -1896,6 +1927,17 @@ export function createRunner({
           append(run, `${logPrefix} 模块 class 同步失败：${message(error)}`, false)
         }
 
+        // war 的 compile 生命周期会执行 jrebel-maven-plugin:generate，重新生成只含 war 自身目录的
+        // rebel.xml，覆盖掉启动时补写的关联模块目录——热编译结束后重新补写一次
+        try {
+          const restoredDirs = await patchWarRebelXml(win32.join(project.directory, 'target', 'classes'), project.maven?.relatedModules)
+          if (restoredDirs > 0) {
+            recordEvent(run, 'info', '已恢复 rebel.xml 中的关联模块目录（编译时被 jrebel-maven-plugin 重新生成覆盖）')
+          }
+        } catch (error) {
+          append(run, `${logPrefix} rebel.xml 恢复失败：${message(error)}`, false)
+        }
+
         const durationMs = Date.now() - startedAtMs
         const sec = (durationMs / 1000).toFixed(1)
         let summary
@@ -1905,7 +1947,7 @@ export function createRunner({
             : `模块同步完成（耗时 ${sec}s）`
         } else {
           summary = run.jrebel
-            ? `已热编译 class（耗时 ${sec}s），等待 JRebel 重载`
+            ? `已热编译 class（耗时 ${sec}s），下次访问对应功能时 JRebel 自动重载`
             : `编译完成（耗时 ${sec}s）`
         }
         run.compileState = {

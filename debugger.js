@@ -1,6 +1,6 @@
 import { execFile, spawn, spawnSync } from 'node:child_process'
-import { access, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
-import { basename, isAbsolute, join, relative, sep, win32 } from 'node:path'
+import { access, mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import { promisify } from 'node:util'
 import {
   extractJavaHomeFromLauncher,
@@ -316,6 +316,8 @@ export async function readSourceFile(project, moduleName, relativePath) {
       id: `${rootInfo.moduleName}::${normalizedRel}`,
       moduleName: rootInfo.moduleName,
       relativePath: normalizedRel,
+      // 字面绝对路径（不做 realpath）：供目录树按节点路径匹配并定位高亮
+      fsPath: join(rootInfo.moduleDir, 'src', 'main', 'java', normalizedRel.replace(/\//g, sep)),
       packageName: meta.packageName,
       className: meta.className,
       fqcn: meta.fqcn,
@@ -360,6 +362,181 @@ export async function writeSourceFile(project, moduleName, relativePath, content
     }
   }
   throw new Error('工程源码目录中未找到该文件：' + normalizedRel)
+}
+
+const FS_SKIP_NAMES = new Set(['.git', '.svn', '.idea', 'node_modules', '.DS_Store', 'Thumbs.db', 'desktop.ini'])
+
+/** IDEA 式目录树的允许根：war 工程目录 + 关联模块目录（pom 聚合模块除外） */
+export async function collectFsRoots(project) {
+  const roots = [{ name: project.name || basename(project.directory), path: project.directory }]
+  for (const mod of (project.maven?.relatedModules || [])) {
+    if (!mod || mod.packaging === 'pom' || !mod.directory) continue
+    if (roots.some(r => r.path.toLowerCase() === String(mod.directory).toLowerCase())) continue
+    roots.push({ name: mod.artifactId || mod.name || basename(mod.directory), path: mod.directory })
+  }
+  return roots
+}
+
+/** 字面路径归属校验（不做 realpath：webapp/knowledge 是 Junction，realpath 会逃出工程根） */
+function fsRootForLiteralPath(roots, targetPath) {
+  const norm = p => String(p).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const wanted = norm(targetPath)
+  return roots.find(r => {
+    const rp = norm(r.path)
+    return wanted === rp || wanted.startsWith(rp + '/')
+  }) || null
+}
+
+/** IDEA 式目录树：dir 为空返回根列表（war 工程 + 关联模块），否则返回该目录一层内容（目录在前、名称排序） */
+export async function listFsDir(project, dirPath = '') {
+  const raw = String(dirPath || '').trim()
+  if (!raw) {
+    const roots = await collectFsRoots(project)
+    return { dir: '', entries: roots.map(r => ({ name: r.name, path: r.path, dir: true })) }
+  }
+  const wanted = resolve(raw)
+  const roots = await collectFsRoots(project)
+  const root = fsRootForLiteralPath(roots, wanted)
+  if (!root) throw new Error('目录超出工程范围')
+  const dirEntries = await readdir(wanted, { withFileTypes: true }).catch(() => null)
+  if (!dirEntries) throw new Error('目录不存在或无法访问：' + wanted)
+  const entries = []
+  for (const entry of dirEntries) {
+    if (FS_SKIP_NAMES.has(entry.name)) continue
+    const childPath = join(wanted, entry.name)
+    let isDir = entry.isDirectory()
+    if (!isDir && entry.isSymbolicLink()) {
+      // Windows Junction（webapp/knowledge 软链）在 Dirent 里是 symlink：尝试读取一层判定类型
+      isDir = await readdir(childPath, { withFileTypes: true }).then(() => true, () => false)
+    }
+    entries.push({ name: entry.name, path: childPath, dir: isDir })
+  }
+  entries.sort((a, b) => (a.dir === b.dir)
+    ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+    : (a.dir ? -1 : 1))
+  return { dir: wanted, entries }
+}
+
+/** 文本缓冲解码：UTF-8 优先，出现替换符时尝试 GBK（Epoint 老配置常见） */
+function decodeTextBuffer(buf) {
+  const utf8 = buf.toString('utf8')
+  if (!utf8.includes('\uFFFD')) return { content: utf8, encoding: 'utf8' }
+  try {
+    const gbk = new TextDecoder('gbk').decode(buf)
+    if (!gbk.includes('\uFFFD')) return { content: gbk, encoding: 'gbk' }
+  } catch { /* 当前环境不支持 GBK 解码时按 UTF-8 处理 */ }
+  return { content: utf8, encoding: 'utf8' }
+}
+
+/** 读取工程范围内任意文本文件（webapp/配置/pom/日志均可）：java 命中源码根时返回完整编辑信息，其余 textOnly 只读预览 */
+export async function readProjectFile(project, filePath) {
+  const raw = String(filePath || '').trim()
+  if (!raw) throw new Error('缺少文件路径')
+  const wanted = resolve(raw)
+  const roots = await collectFsRoots(project)
+  const root = fsRootForLiteralPath(roots, wanted)
+  if (!root) throw new Error('文件超出工程范围')
+  let buf
+  try {
+    buf = await readFile(wanted)
+  } catch {
+    throw new Error('文件不存在或无法访问：' + wanted)
+  }
+  if (buf.byteLength > MAX_SOURCE_BYTES) {
+    throw new Error('文件过大（超过 512KB），无法在面板打开')
+  }
+  if (buf.subarray(0, 4096).includes(0)) {
+    throw new Error('二进制文件不支持在面板预览')
+  }
+  const { content, encoding } = decodeTextBuffer(buf)
+  const normalizedRel = relative(root.path, wanted).replace(/\\/g, '/')
+  if (wanted.toLowerCase().endsWith('.java')) {
+    // java 命中源码根：返回与 readSourceFile 相同的结构（断点/保存/单文件编译全流程可用）
+    const sourceRoots = await collectSourceRoots(project)
+    for (const rootInfo of sourceRoots) {
+      const rel = relative(rootInfo.sourceRoot, wanted)
+      if (!rel || rel.startsWith('..' + sep) || rel === '..' || isAbsolute(rel)) continue
+      const meta = extractPrimaryFqcn(content, rel.replace(/\\/g, '/'))
+      return {
+        id: `fs::${rootInfo.moduleName}::${rel.replace(/\\/g, '/')}`,
+        moduleName: rootInfo.moduleName,
+        relativePath: rel.replace(/\\/g, '/'),
+        fsPath: wanted,
+        packageName: meta.packageName,
+        className: meta.className,
+        fqcn: meta.fqcn,
+        lines: content.split(/\r?\n/),
+      }
+    }
+  }
+  return {
+    id: `fs::${root.name}::${normalizedRel}`,
+    moduleName: root.name,
+    relativePath: normalizedRel,
+    fileName: basename(wanted),
+    fsPath: wanted,
+    lines: content.split(/\r?\n/),
+    textOnly: true,
+    encoding,
+  }
+}
+
+/**
+ * 保存工程范围内任意文本文件：
+ * - 编码保持读取时探测到的编码（GBK 文件若新内容含非 ASCII 字符，无法本地编码，改写 UTF-8 并返回告警）；
+ * - src/main/resources 下的文件保存后自动同步到所属模块与 war 的 target/classes（JRebel 监视目录，热重载生效）。
+ */
+export async function saveProjectFile(project, filePath, content) {
+  const wanted = resolve(String(filePath || '').trim())
+  if (!wanted || typeof content !== 'string') throw new Error('保存内容无效')
+  const roots = await collectFsRoots(project)
+  const root = fsRootForLiteralPath(roots, wanted)
+  if (!root) throw new Error('文件超出工程范围')
+  let existing = null
+  try {
+    existing = await readFile(wanted)
+  } catch { /* 新文件允许直接创建 */ }
+  if (existing && existing.byteLength > MAX_SOURCE_BYTES) {
+    throw new Error('文件过大（超过 512KB），无法保存')
+  }
+  if (existing && existing.subarray(0, 4096).includes(0)) {
+    throw new Error('二进制文件不支持在面板编辑')
+  }
+  const { encoding: detected } = existing ? decodeTextBuffer(existing) : { encoding: 'utf8' }
+  const pureAscii = /^[\x00-\x7F]*$/.test(content)
+  let warning = ''
+  if (detected === 'gbk' && !pureAscii) {
+    warning = '原文件为 GBK 编码且新内容含非 ASCII 字符，已按 UTF-8 写回；若运行环境按 GBK 读取该文件，请用 IDE 转回编码。'
+  }
+  await writeFile(wanted, content, 'utf8')
+
+  // 资源文件热部署：src/main/resources 下的文件同步到所属模块与 war 的 target/classes
+  const syncedTo = []
+  const wantedNorm = wanted.replace(/\\/g, '/').toLowerCase()
+  for (const r of roots) {
+    const resRoot = join(r.path, 'src', 'main', 'resources')
+    const resNorm = resRoot.replace(/\\/g, '/').toLowerCase() + '/'
+    if (!wantedNorm.startsWith(resNorm)) continue
+    const rel = wanted.slice(resRoot.length).replace(/\\/g, '/')
+    const targets = [join(r.path, 'target', 'classes', rel)]
+    if (r.path.toLowerCase() !== String(project.directory).toLowerCase()) {
+      targets.push(join(project.directory, 'target', 'classes', rel))
+    }
+    for (const dest of targets) {
+      try {
+        await mkdir(dirname(dest), { recursive: true })
+        await writeFile(dest, content, 'utf8')
+        syncedTo.push(dest)
+      } catch { /* 单个输出目录同步失败不阻塞保存 */ }
+    }
+  }
+  return {
+    saved: true,
+    bytes: Buffer.byteLength(content, 'utf8'),
+    encoding: detected === 'gbk' && !pureAscii ? 'utf8' : detected,
+    warning,
+    syncedTo,
+  }
 }
 
 export async function findSourceForLocation(project, fqcn, fileHint = '') {

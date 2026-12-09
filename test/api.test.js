@@ -8,7 +8,8 @@ import test from 'node:test'
 import { apply } from '../index.js'
 
 async function setup(t, extraWorkspaces = []) {
-  const project = await mkdtemp(join(tmpdir(), 'dsh-f10-api-'))
+  // Windows 上 mkdtemp 返回 8.3 短路径，服务端会 realpath 成长路径，这里统一用真实路径
+  const project = await realpath(await mkdtemp(join(tmpdir(), 'dsh-f10-api-')))
   t.after(() => rm(project, { recursive: true, force: true }))
   await mkdir(join(project, 'src', 'main', 'resources'), { recursive: true })
   await writeFile(join(project, 'build.gradle.kts'), 'epointWebPackaging {\n  packageProfile.set("local-dev")\n}\n')
@@ -309,8 +310,10 @@ test('remove-app hides individual apps, drops empty folders, and restore-app/all
     rm(storeDir, { recursive: true, force: true }),
   ]))
 
-  const appA = join(ws, 'app-a')
-  const appB = join(ws, 'app-b')
+  // Windows 上 mkdtemp 返回 8.3 短路径，服务端 realpath 后登记的是长路径，按真实路径构造与断言
+  const realWs = await realpath(ws)
+  const appA = join(realWs, 'app-a')
+  const appB = join(realWs, 'app-b')
   await mkdir(appA, { recursive: true })
   await mkdir(appB, { recursive: true })
   await writeFile(join(appA, 'pom.xml'),
@@ -418,6 +421,79 @@ test('debugger HTTP endpoints list/read java sources, manage preset breakpoints,
   assert.equal(treeJson.modules.length, 1)
   assert.equal(treeJson.initialModule?.packages?.[0]?.packageName, 'com.demo')
 
+  // IDEA 式目录树：根列表（war 工程 + 关联模块）→ 一层目录 → 任意文件读取
+  const fsRootRes = await call(`/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=fs`, 'GET')
+  assert.equal(fsRootRes.status, 200)
+  const fsRootJson = await fsRootRes.json()
+  assert.equal(fsRootJson.entries.length, 1)
+  assert.equal(fsRootJson.entries[0].dir, true)
+
+  const fsDirRes = await call(
+    `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=fs&dir=${encodeURIComponent(join(project, 'src'))}`,
+    'GET',
+  )
+  assert.equal(fsDirRes.status, 200)
+  const fsDirJson = await fsDirRes.json()
+  assert.ok(fsDirJson.entries.some(e => e.name === 'main' && e.dir))
+
+  const fsJavaRes = await call(
+    `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=file&path=${encodeURIComponent(join(project, 'src', 'main', 'java', 'com', 'demo', 'HelloAction.java'))}`,
+    'GET',
+  )
+  assert.equal(fsJavaRes.status, 200)
+  const fsJavaJson = await fsJavaRes.json()
+  assert.equal(fsJavaJson.fqcn, 'com.demo.HelloAction')
+  assert.ok(!fsJavaJson.textOnly)
+  // 目录树定位依赖：java 响应必须携带字面绝对路径（与目录树节点路径同风格）
+  assert.equal(fsJavaJson.fsPath, join(project, 'src', 'main', 'java', 'com', 'demo', 'HelloAction.java'))
+
+  await mkdir(join(project, 'src', 'main', 'resources'), { recursive: true })
+  await writeFile(join(project, 'src', 'main', 'resources', 'demo.properties'), 'demo.url=http://localhost\n')
+  const fsTxtRes = await call(
+    `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=file&path=${encodeURIComponent(join(project, 'src', 'main', 'resources', 'demo.properties'))}`,
+    'GET',
+  )
+  assert.equal(fsTxtRes.status, 200)
+  const fsTxtJson = await fsTxtRes.json()
+  assert.equal(fsTxtJson.textOnly, true)
+  assert.equal(fsTxtJson.lines[0], 'demo.url=http://localhost')
+  assert.equal(fsTxtJson.fsPath, join(project, 'src', 'main', 'resources', 'demo.properties'))
+
+  // 保存非 java 文件：写回 + resources 自动热部署到所属模块与 war 的 target/classes
+  const saveFileRes = await call('/api/f10-runner/debug/action', 'POST', {
+    headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+    body: JSON.stringify({
+      action: 'save-file',
+      project,
+      path: join(project, 'src', 'main', 'resources', 'demo.properties'),
+      content: 'demo.url=http://127.0.0.1:3306/demo\n',
+    }),
+  })
+  assert.equal(saveFileRes.status, 200)
+  const saveFileJson = await saveFileRes.json()
+  assert.equal(saveFileJson.savedFile.saved, true)
+  assert.equal(saveFileJson.savedFile.syncedTo.length, 1)
+  const syncedContent = await readFile(join(project, 'target', 'classes', 'demo.properties'), 'utf8')
+  assert.match(syncedContent, /demo\.url=http:\/\/127\.0\.0\.1:3306\/demo/)
+
+  const saveOutsideRes = await call('/api/f10-runner/debug/action', 'POST', {
+    headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+    body: JSON.stringify({ action: 'save-file', project, path: join(project, '..', 'evil.txt'), content: 'x' }),
+  })
+  assert.equal(saveOutsideRes.status, 400)
+
+  const fsOutsideRes = await call(
+    `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=file&path=${encodeURIComponent(join(project, '..', 'outside.txt'))}`,
+    'GET',
+  )
+  assert.equal(fsOutsideRes.status, 400)
+
+  const fsDirOutsideRes = await call(
+    `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&mode=fs&dir=${encodeURIComponent(join(project, '..', 'elsewhere'))}`,
+    'GET',
+  )
+  assert.equal(fsDirOutsideRes.status, 400)
+
   const fileRes = await call(
     `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&file=${encodeURIComponent('com/demo/HelloAction.java')}`,
     'GET',
@@ -425,6 +501,8 @@ test('debugger HTTP endpoints list/read java sources, manage preset breakpoints,
   assert.equal(fileRes.status, 200)
   const fileJson = await fileRes.json()
   assert.equal(fileJson.lines.length, 6)
+  // 源码定位（readSourceFile 路径）同样返回字面绝对路径，供目录树 reveal 使用
+  assert.equal(fileJson.fsPath, join(project, 'src', 'main', 'java', 'com', 'demo', 'HelloAction.java'))
 
   const traversalRes = await call(
     `/api/f10-runner/debug/sources?project=${encodeURIComponent(project)}&file=${encodeURIComponent('../build.gradle.kts')}`,
