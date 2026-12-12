@@ -1478,6 +1478,372 @@ test('compileSingleFile runs javac for the edited file only and caches dependenc
   }
 })
 
+test('checkJavaFile returns parsed javac diagnostics without touching target/classes', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-javacheck-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    const relPath = 'standard/Broken.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Broken.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, 'package standard;\npublic class Broken { int x = ; }\n', 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    let javacOutputDir = ''
+    const { runner, commands } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        commands.push(spec)
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar', 'utf8')
+          setImmediate(() => child.exit(0))
+        } else {
+          javacOutputDir = spec.argv[spec.argv.indexOf('-d') + 1] || ''
+          setImmediate(() => {
+            // 模拟 javac 的真实诊断格式：文件:行号: error: 消息
+            output.write(`${sourceFile}:2: error: illegal start of expression\n`)
+            output.write('public class Broken { int x = ; }\n')
+            output.write('                                 ^\n')
+            output.write('1 error\n')
+            child.exit(1)
+          })
+        }
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const check = await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(check.ok, false)
+    assert.equal(check.diagnostics.length, 1)
+    assert.equal(check.diagnostics[0].line, 2)
+    assert.equal(check.diagnostics[0].level, 'error')
+    assert.match(check.diagnostics[0].message, /illegal start of expression/)
+    // 预编译检查输出到临时目录，不会污染模块 target/classes（避免 JRebel 误重载半成品）
+    assert.notEqual(javacOutputDir, join(modDir, 'target', 'classes'))
+    assert.ok(!javacOutputDir.startsWith(join(modDir, 'target')))
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('checkJavaFile salvages symbol errors that javac skips once a syntax error appears', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-javacheck-recover-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    const relPath = 'standard/Partial.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Partial.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, [
+      'package standard;',
+      'public class Partial {',
+      '    void a() { int x = ; }',
+      '    void b() { Nope n = null; }',
+      '}',
+      '',
+    ].join('\n'), 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    const salvageSources = []
+    const { runner } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar', 'utf8')
+          setImmediate(() => child.exit(0))
+          return child
+        }
+        const compiled = String(spec.argv[spec.argv.length - 1] || '')
+        if (/salvage/i.test(compiled)) {
+          // 补偿编译：语法错误那行已被临时跳过，剩下的符号错误应当被报出来
+          salvageSources.push(await readFile(compiled, 'utf8'))
+          setImmediate(() => {
+            output.write(`${compiled}:4: error: cannot find symbol\n`)
+            output.write('    void b() { Nope n = null; }\n')
+            output.write('               ^\n')
+            output.write('1 error\n')
+            child.exit(1)
+          })
+        } else {
+          setImmediate(() => {
+            output.write(`${compiled}:3: error: illegal start of expression\n`)
+            output.write('1 error\n')
+            child.exit(1)
+          })
+        }
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const check = await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(check.ok, false)
+    assert.equal(check.partial, false)
+    // 语法错误 + 补偿编译补回来的符号错误，按行号排序后一次全给出
+    assert.equal(check.diagnostics.length, 2)
+    assert.deepEqual(check.diagnostics.map(item => item.line), [3, 4])
+    assert.match(check.diagnostics[0].message, /illegal start of expression/)
+    assert.match(check.diagnostics[1].message, /cannot find symbol/)
+    assert.equal(check.diagnostics[1].file.replace(/\\/g, '/'), sourceFile.replace(/\\/g, '/'))
+    // 补偿编译只改内容不改行数，且只跳过报语法错误的那一行
+    assert.equal(salvageSources.length, 1)
+    assert.match(salvageSources[0], /^\/\/ dsh-f10 预编译检查已临时跳过该行$/m)
+    assert.ok(salvageSources[0].includes('void b() { Nope n = null; }'))
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('checkJavaFile marks the result partial when the salvage pass still cannot parse', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-javacheck-partial-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    const relPath = 'standard/Broken2.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Broken2.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, 'package standard;\npublic class Broken2 {\n    void a() { int x = ; }\n', 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    const { runner } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar', 'utf8')
+          setImmediate(() => child.exit(0))
+          return child
+        }
+        const compiled = String(spec.argv[spec.argv.length - 1] || '')
+        setImmediate(() => {
+          // 缺右花括号：跳过语法错误行后依然无法解析，只能退回原始诊断
+          output.write(`${compiled}:3: error: illegal start of expression\n`)
+          output.write(`${compiled}:4: error: reached end of file while parsing\n`)
+          child.exit(1)
+        })
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const check = await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(check.ok, false)
+    assert.equal(check.partial, true)
+    assert.equal(check.diagnostics.length, 2)
+    assert.deepEqual(check.diagnostics.map(item => item.line), [3, 4])
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('checkJavaFile keeps the real UTF-8 error instead of masking it with a GBK encoding retry', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-javacheck-enc-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    const relPath = 'standard/Cn.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Cn.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    // UTF-8 源码 + 中文注释：文件本身是合法 UTF-8，不应退化成 GBK 后报「不可映射字符」
+    await writeFile(sourceFile, 'package standard;\n// 中文注释\npublic class Cn { int x = ; }\n', 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    const javacEncodings = []
+    const { runner } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), '', 'utf8')
+          setImmediate(() => child.exit(0))
+          return child
+        }
+        const encIndex = spec.argv.indexOf('-encoding')
+        const enc = encIndex >= 0 ? spec.argv[encIndex + 1] : ''
+        javacEncodings.push(enc)
+        setImmediate(() => {
+          if (enc === 'GBK') {
+            // 按 GBK 读取 UTF-8 中文注释时的典型噪声
+            output.write(`${sourceFile}:2: error: unmappable character (0xE4) for encoding GBK\n`)
+          } else {
+            output.write(`${sourceFile}:3: error: illegal start of expression\n`)
+          }
+          child.exit(1)
+        })
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const check = await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(check.ok, false)
+    assert.equal(check.encoding, 'UTF-8')
+    assert.equal(check.diagnostics.length, 1)
+    assert.equal(check.diagnostics[0].line, 3)
+    assert.match(check.diagnostics[0].message, /illegal start of expression/)
+    assert.ok(!check.diagnostics.some(item => /unmappable|不可映射/.test(item.message)))
+    assert.ok(javacEncodings.includes('UTF-8'))
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('checkJavaFile reports every javac error even when the output is long', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-javacheck-many-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    const relPath = 'standard/Many.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Many.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, 'package standard;\npublic class Many {}\n', 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    const { runner } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), '', 'utf8')
+          setImmediate(() => child.exit(0))
+          return child
+        }
+        setImmediate(() => {
+          // 14 条错误，每条 4 行（诊断头 + 源码行 + 插入符 + 附属说明）：
+          // 总行数远超旧的「末 40 行」截断，前面的错误曾整条丢失
+          for (let i = 1; i <= 14; i++) {
+            const lineNo = 900 + i
+            output.write(`${sourceFile}:${lineNo}: error: cannot find symbol ${i}\n`)
+            output.write('    some source line\n')
+            output.write('    ^\n')
+            output.write('  symbol:   class Missing' + String(i) + '\n')
+          }
+          child.exit(1)
+        })
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const check = await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(check.ok, false)
+    // 14 条错误全部保留，包括最前面的第 901 行
+    assert.equal(check.diagnostics.length, 14)
+    assert.equal(check.diagnostics[0].line, 901)
+    assert.equal(check.diagnostics[13].line, 914)
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
 test('patchWarRebelXml adds related module dirs to the war rebel.xml and is idempotent', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-f10-rebel-'))
   try {
@@ -1793,5 +2159,226 @@ test('buildContainerEnv injects JDWP/JRebel into JAVA_OPTS and CATALINA_OPTS and
     else process.env.CATALINA_OPTS = oldCatalinaOpts
     if (oldToolOptions === undefined) delete process.env.JAVA_TOOL_OPTIONS
     else process.env.JAVA_TOOL_OPTIONS = oldToolOptions
+  }
+})
+
+test('checkJavaFile keeps salvaging until the file parses so later errors are not hidden', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-javacheck-rounds-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    const relPath = 'standard/Multi.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Multi.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, [
+      'package standard;',
+      'public class Multi {',
+      '    void a() { int x = ; }',
+      '    void b() { Nope n = null; }',
+      '    void c() { int y = ; }',
+      '}',
+      '',
+    ].join('\n'), 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    const salvageSources = []
+    const { runner } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar', 'utf8')
+          setImmediate(() => child.exit(0))
+          return child
+        }
+        const compiled = String(spec.argv[spec.argv.length - 1] || '')
+        if (/salvage/i.test(compiled)) {
+          salvageSources.push(await readFile(compiled, 'utf8'))
+          setImmediate(() => {
+            if (salvageSources.length === 1) {
+              // 第一轮只跳过第 3 行：第 5 行是独立的第二条语法错误，仍然无法解析
+              output.write(`${compiled}:5: error: illegal start of expression\n`)
+            } else {
+              // 第二轮把第 5 行也跳过：此时才能做符号检查，第 4 行的符号错误浮出水面
+              output.write(`${compiled}:4: error: cannot find symbol\n`)
+            }
+            child.exit(1)
+          })
+        } else {
+          setImmediate(() => {
+            output.write(`${compiled}:3: error: illegal start of expression\n`)
+            output.write(`${compiled}:5: error: illegal start of expression\n`)
+            child.exit(1)
+          })
+        }
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const check = await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(check.ok, false)
+    assert.equal(check.partial, false)
+    assert.deepEqual(check.diagnostics.map(item => item.line), [3, 4, 5])
+    assert.match(check.diagnostics[1].message, /cannot find symbol/)
+    // 逐轮追加跳过：第一轮跳过第 3 行，第二轮再跳过第 5 行
+    assert.equal(salvageSources.length, 2)
+    assert.match(salvageSources[1], /^\/\/ dsh-f10 预编译检查已临时跳过该行$/m)
+    assert.ok(salvageSources[1].includes('void c() { int y = ; }') === false)
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('checkJavaFile does not start a second javac just to retry encodings', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-javacheck-encskip-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    const relPath = 'standard/Enc.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Enc.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, 'package standard;\npublic class Enc {\n    void a() { int x = ; }\n}\n', 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    const encodings = []
+    const { runner } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar', 'utf8')
+          setImmediate(() => child.exit(0))
+          return child
+        }
+        const encIndex = spec.argv.indexOf('-encoding')
+        if (encIndex >= 0) encodings.push(String(spec.argv[encIndex + 1]))
+        const compiled = String(spec.argv[spec.argv.length - 1] || '')
+        setImmediate(() => {
+          output.write(`${compiled}:3: error: illegal start of expression\n`)
+          child.exit(1)
+        })
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const check = await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(check.ok, false)
+    // 语法错误不是编码问题：不该再跑一次 GBK 的 javac（那会白白多起一个 JVM）
+    assert.ok(encodings.length >= 1)
+    assert.ok(encodings.every(item => item === 'UTF-8'), encodings.join(','))
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('checkJavaFile reuses the on-disk dependency classpath cache after a restart', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-depcp-disk-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    await mkdir(warDir, { recursive: true })
+    await writeFile(join(warDir, 'pom.xml'), '<project></project>', 'utf8')
+    const relPath = 'standard/Disk.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Disk.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, 'package standard;\npublic class Disk { }\n', 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    const makeSpawn = commands => async spec => {
+      const output = new PassThrough()
+      let exit
+      const done = new Promise(resolve => { exit = resolve })
+      const child = {
+        output, done, signals: 0, forced: 0,
+        exit(exitCode) { output.end(); exit({ exitCode }) },
+        async signalForeground() { child.exit(130) },
+        async terminate() { child.exit(1) },
+      }
+      commands.push(spec)
+      const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+      if (cpArg) {
+        await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar', 'utf8')
+        setImmediate(() => child.exit(0))
+        return child
+      }
+      setImmediate(() => child.exit(0))
+      return child
+    }
+    const options = spawnTerminal => ({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      spawnTerminal,
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const firstCommands = []
+    const first = fixture(options(makeSpawn(firstCommands)))
+    await first.runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.ok(firstCommands.some(spec => spec.argv.includes('dependency:build-classpath')))
+    await first.runner.dispose()
+
+    // 模拟 DSH 重启：新 runner 没有内存缓存，但磁盘缓存应当命中，不再起 Maven
+    const secondCommands = []
+    const second = fixture(options(makeSpawn(secondCommands)))
+    await second.runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.ok(!secondCommands.some(spec => spec.argv.includes('dependency:build-classpath')))
+    assert.ok(secondCommands.some(spec => spec.argv.some(arg => /javac\.exe$/i.test(String(arg)))))
+    await second.runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
   }
 })

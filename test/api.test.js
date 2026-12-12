@@ -736,6 +736,48 @@ test('update-package is a folder-level action that must not require body.project
   assert.equal(unmatchedBody.error, '没有可打包的模块工程')
 })
 
+test('update-package runs as a background job that package-status can follow', async t => {
+  // 打包改成后台任务：请求立即返回 jobId，前端轮询进度；
+  // 这样切换 Chat / 关闭弹窗都不会中断构建（之前是同步请求，切换会话即断开）
+  const { project, dispatch } = await setup(t)
+  const postAction = dispatch('/api/f10-runner/action', 'POST')
+  const call = body => postAction(new Request('http://localhost/api/f10-runner/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+    body: JSON.stringify(body),
+  }))
+
+  const started = await call({
+    action: 'update-package',
+    workspace: 'workspace-id',
+    folderPath: project,
+    items: [{ directory: project, name: 'demo', modules: [{ directory: join(project), name: 'demo', packaging: 'jar' }] }],
+  })
+  assert.equal(started.status, 200)
+  const startedBody = await started.json()
+  assert.ok(startedBody.jobId, 'update-package must return a job id instead of blocking')
+  assert.ok(startedBody.job)
+  assert.equal(startedBody.job.id, startedBody.jobId)
+
+  // 轮询任务状态：本用例的 subprocess 禁止 spawn，任务应快速落到 failed 而不是悬挂
+  let job = null
+  for (let i = 0; i < 40; i++) {
+    const statusRes = await call({ action: 'package-status', workspace: 'workspace-id', jobId: startedBody.jobId })
+    assert.equal(statusRes.status, 200)
+    job = (await statusRes.json()).job
+    if (job && job.status !== 'running') break
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  assert.ok(job, 'package-status must return the job')
+  assert.equal(job.status, 'failed')
+  assert.ok(job.error)
+
+  // 按文件夹也能找回同一任务（弹窗重开后恢复进度用）
+  const byFolder = await call({ action: 'package-status', workspace: 'workspace-id', folderPath: project })
+  const byFolderJob = (await byFolder.json()).job
+  assert.equal(byFolderJob.id, startedBody.jobId)
+})
+
 test('/state waits briefly for a just-created session header to register its cwd', async t => {
   // 回归：首次切换会话内「Epoint 运行」tab 时，会话 header 可能尚未注册 cwd，
   // 服务端曾立即返回 404「打开一个有本地工作目录的 DSH 会话」，导致首屏误报连接失败

@@ -316,6 +316,20 @@ window.__ModuleLoader__.load({
       // 全包名节点：完整显示包名（超长时由树容器横向滚动，不再截断成 GSJ…）
       '.f10-dbg-tree-label--pkg{flex:0 0 auto;overflow:visible;text-overflow:clip}',
       '.f10-dbg-tree-sub{font:10.5px Consolas,monospace;color:var(--f10-faint);max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}',
+      // 预编译诊断条：位于编辑器顶部，错误行号可点击跳转
+      '.f10-javadiag{flex:0 0 auto;padding:5px 10px;font-size:11.5px;border-bottom:1px solid var(--f10-line);display:flex;flex-direction:column;gap:3px;max-height:170px;overflow:auto}',
+      '.f10-javadiag--checking{color:var(--f10-faint)}',
+      '.f10-javadiag--warn{color:var(--f10-warn)}',
+      '.f10-javadiag--error{background:color-mix(in srgb,var(--f10-bad) 9%,var(--f10-surface));color:var(--f10-bad)}',
+      '.f10-javadiag-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:700}',
+      '.f10-javadiag-hint{font-weight:400;font-size:10.5px;color:var(--f10-muted)}',
+      '.f10-javadiag-list{display:flex;flex-direction:column;gap:1px;min-height:0}',
+      '.f10-javadiag-item{border:0;background:transparent;font:inherit;font-size:11.5px;color:inherit;padding:2px 4px;border-radius:4px;cursor:pointer;display:flex;gap:8px;align-items:baseline;text-align:left;width:100%;min-width:0}',
+      '.f10-javadiag-item:hover{background:color-mix(in srgb,var(--f10-bad) 14%,transparent)}',
+      '.f10-javadiag-line{flex:none;font:10.5px Consolas,monospace;opacity:.85;min-width:64px}',
+      '.f10-javadiag-msg{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.f10-javadiag-more{font-size:10.5px;color:var(--f10-muted)}',
+      '.f10-javadiag-note{font-size:10.5px;color:var(--f10-muted);line-height:1.5}',
       '.f10-dbg-tree-cnt{font:10.5px Consolas,monospace;color:var(--f10-faint);flex:none}',
       '.f10-dbg-tree-c{width:14px;height:14px;border-radius:50%;display:inline-grid;place-items:center;font:700 9.5px Consolas,monospace;background:color-mix(in srgb,var(--f10-info) 15%,transparent);color:var(--f10-info);border:1px solid color-mix(in srgb,var(--f10-info) 35%,transparent);flex:none}',
       '.f10-dbg-tree-bp{width:6px;height:6px;border-radius:50%;background:var(--f10-bad);flex:none}',
@@ -325,6 +339,10 @@ window.__ModuleLoader__.load({
       '.f10-dbg-line--bp{background:color-mix(in srgb,var(--f10-bad) 11%,transparent)}',
       '.f10-dbg-line--paused{background:color-mix(in srgb,var(--f10-warn) 18%,transparent);border-left-color:var(--f10-warn)}',
       '.f10-dbg-line--find{background:color-mix(in srgb,var(--f10-accent) 13%,transparent)}',
+      // 预编译错误行：整行淡红底 + 左侧红条，行号栏同步标红，悬停显示错误信息
+      '.f10-dbg-line--err{background:color-mix(in srgb,var(--f10-bad) 14%,transparent);border-left-color:var(--f10-bad)}',
+      '.f10-dbg-line--err .f10-dbg-src{text-decoration:underline wavy color-mix(in srgb,var(--f10-bad) 65%,transparent);text-underline-offset:3px}',
+      '.f10-dbg-gutter-row--err{color:var(--f10-bad);font-weight:700;background:color-mix(in srgb,var(--f10-bad) 12%,transparent)}',
       '.f10-dbg-gutter{width:54px;flex:none;display:inline-flex;align-items:center;justify-content:flex-end;gap:5px;padding-right:8px;color:var(--f10-code-gutter-ink);user-select:none;cursor:pointer;border-right:1px solid var(--f10-code-line);position:sticky;left:0;background:var(--f10-code-gutter-bg)}',
       '.f10-dbg-gutter:hover{background:var(--f10-code-gutter-hover);color:var(--f10-ink)}',
       '.f10-dbg-code--edit{display:flex;flex-direction:row;align-items:stretch;padding:0;overflow:hidden}',
@@ -680,7 +698,21 @@ window.__ModuleLoader__.load({
       const [mobileListOpen, setMobileListOpen] = useState(false)
       const [activeTab, setActiveTab] = useState('logs')
       const [profile, setProfile] = useState('')
-      const [busy, setBusy] = useState(false)
+      // 并发操作状态：按「工程目录 + 操作种类」记录，启动/停止 A 工程时不影响 B 工程的按钮
+      const [busyKeys, setBusyKeys] = useState({})
+      const busyKeyOf = (dir, kind = 'op') => `${String(dir || '').toLowerCase()}||${kind}`
+      const setBusyKey = (key, on) => setBusyKeys(prev => {
+        if (on) return prev[key] ? prev : { ...prev, [key]: true }
+        if (!prev[key]) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+      const isDirBusy = dir => {
+        const prefix = `${String(dir || '').toLowerCase()}||`
+        return Object.keys(busyKeys).some(key => key.startsWith(prefix))
+      }
+      const isKeyBusy = key => Boolean(busyKeys[key])
       const [refreshNonce, setRefreshNonce] = useState(0)
       const [connectionError, setConnectionError] = useState('')
       const [actionError, setActionError] = useState('')
@@ -723,7 +755,18 @@ window.__ModuleLoader__.load({
       const [jrebelJarInput, setJrebelJarInput] = useState('')
 
       const [debugState, setDebugState] = useState(null)
-      const [debugBusy, setDebugBusy] = useState(false)
+      // 调试操作进行中标记按工程隔离：A 工程「Rebel Debug 启动中」不应把 B 工程的调试按钮一起置灰
+      const [debugBusyKeys, setDebugBusyKeys] = useState({})
+      const setDebugBusyFor = (dir, on) => setDebugBusyKeys(prev => {
+        const key = String(dir || '').toLowerCase()
+        if (on) return prev[key] ? prev : { ...prev, [key]: true }
+        if (!prev[key]) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+      // 当前工程是否有调试操作在进行（按钮禁用条件的取值在 project 确定后再派生）
+      const isDebugBusy = dir => Boolean(dir && debugBusyKeys[String(dir).toLowerCase()])
       const [debugError, setDebugError] = useState('')
       const [sidebarCollapsed, setSidebarCollapsed] = useState(Boolean(savedUi.sidebarCollapsed))
       // 运行日志来源筛选：runtime=容器/服务日志（默认），main=main 调试输出，all=两者按到达顺序拼接
@@ -749,6 +792,13 @@ window.__ModuleLoader__.load({
       const [fsRenaming, setFsRenaming] = useState(null)
       const [fsRenameValue, setFsRenameValue] = useState('')
       const [fsRenameBusy, setFsRenameBusy] = useState(false)
+      // Java 预编译检查结果：打开/保存 .java 时用 javac 做语法与符号校验，错误直接显示在编辑器上方
+      const [javaCheck, setJavaCheck] = useState(null)
+      // 预编译检查每跑一次都要起一个 javac 进程（首次还要起 Maven 解析 classpath），
+      // 因此允许关闭自动检查，改用面板上的「预编译」按钮手动触发
+      const [autoJavaCheck, setAutoJavaCheck] = useState(true)
+      // 最近一次预编译检查结果（供 effect 判断「同一文件的结果还新鲜，无需重跑 javac」）
+      const javaCheckRef = useRef(null)
       const fsActiveRef = useRef(null)
       const fsMenuRef = useRef(null)
       // 手动「定位当前文件」触发器：值变化时让 reveal 滚动 effect 重新执行
@@ -1035,6 +1085,9 @@ window.__ModuleLoader__.load({
       const runtime = project
         ? (project.directory === data?.selected ? data?.runtime : project.runtime) || { status: 'idle', active: false, logs: [] }
         : null
+      // 当前选中工程自身的操作中状态（其它工程是否忙不影响本工程之外的行；列表行用各自的目录判断）
+      const busy = Boolean(project && isDirBusy(project.directory))
+      const debugBusy = Boolean(project && isDebugBusy(project.directory))
       const appStatus = runtime?.status || 'idle'
       const appActive = Boolean(runtime?.active)
       const pendingSelection = Boolean(effectiveViewMode === 'app' && selected && project && selected !== project.directory)
@@ -1105,6 +1158,8 @@ window.__ModuleLoader__.load({
           setCodeMatchIdx(0)
           setDbgBottomOpen(Boolean(savedProjectUi.dbgBottomOpen))
           setDbgBottomTab(savedProjectUi.dbgBottomTab || 'debug')
+          setAutoJavaCheck(savedProjectUi.autoJavaCheck !== false)
+          setJavaCheck(null)
           setEvalResult(null)
           lastPausedKeyRef.current = ''
           restoredPkgModsRef.current = new Set()
@@ -1203,9 +1258,10 @@ window.__ModuleLoader__.load({
             rawFileId,
             openFile,
             openTabs,
+            autoJavaCheck,
           },
         })
-      }, [sessionId, project?.directory, activeTab, dbgBottomOpen, dbgBottomTab, sourceTreeExp, rawFileId, openSource, openTabs])
+      }, [sessionId, project?.directory, activeTab, dbgBottomOpen, dbgBottomTab, sourceTreeExp, rawFileId, openSource, openTabs, autoJavaCheck])
 
       // 进入「断点调试」时自动恢复上次打开的源码文件（树中选中高亮由 openSource 派生）：
       // 覆盖挂载后按持久化 Tab 恢复、切换工程后切回调试 Tab 等所有入口
@@ -2227,8 +2283,9 @@ window.__ModuleLoader__.load({
       }
 
       async function debugAct(action, extra = {}) {
-        if (!project || project.framework === 'frontend' || debugBusy) return
-        setDebugBusy(true)
+        // 并发隔离：只有同一工程正在执行调试操作时才拦截，其它工程照常操作
+        if (!project || project.framework === 'frontend' || isDebugBusy(project.directory)) return
+        setDebugBusyFor(project.directory, true)
         setDebugError('')
         try {
           const payload = {
@@ -2271,7 +2328,7 @@ window.__ModuleLoader__.load({
         } catch (error) {
           setDebugError(error.message)
         } finally {
-          setDebugBusy(false)
+          setDebugBusyFor(project.directory, false)
         }
       }
 
@@ -2316,6 +2373,27 @@ window.__ModuleLoader__.load({
         setUpdatePkgLog(null)
         setModalError('')
         setModalMode('update-package')
+        // 重新打开弹窗时按文件夹找回正在运行/刚完成的打包任务（任务在服务端后台运行，不随弹窗关闭而中断）
+        const folderPath = folderObj?.path || ''
+        if (!folderPath) return
+        void (async () => {
+          try {
+            const res = await json('/action', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+              body: JSON.stringify({ action: 'package-status', session: sessionId, workspace, folderPath }),
+            })
+            const job = res?.job
+            if (!job) return
+            if (job.status === 'running') {
+              void pollPackageJob(job.id)
+            } else if (Date.now() - Number(job.finishedAt || 0) < 10 * 60 * 1000) {
+              applyPackageJob(job)
+            }
+          } catch {
+            // 恢复失败不影响正常打包
+          }
+        })()
       }
 
       function updatePkgItems() {
@@ -2337,6 +2415,90 @@ window.__ModuleLoader__.load({
       const updatePkgSelectedCount = updatePkgItems()
         .reduce((sum, item) => sum + item.modules.filter(entry => entry.checked).length, 0)
 
+      // 打包任务在服务端后台运行：前端只负责轮询，切换 Chat / 关闭弹窗都不会中断构建
+      const pkgPollRef = useRef(null)
+      const pkgJobIdRef = useRef('')
+
+      function stopPkgPolling() {
+        if (pkgPollRef.current) {
+          clearTimeout(pkgPollRef.current)
+          pkgPollRef.current = null
+        }
+      }
+
+      // 把服务端任务结果映射到弹窗状态（成功/失败/进行中）
+      function applyPackageJob(job) {
+        if (!job) return
+        if (job.status === 'running') {
+          setPkgRunning(true)
+          setModalBusy(true)
+          setModalError('')
+          return
+        }
+        setPkgRunning(false)
+        setModalBusy(false)
+        const results = job.results || []
+        if (job.status === 'failed') {
+          const failed = results.find(r => r.ok === false) || {}
+          setUpdatePkgLog({ lines: job.logTail || failed.logTail || [], file: job.logFile || failed.logFile || '' })
+          setUpdatePkgResult('')
+          setModalError(`${failed.project ? failed.project + '：' : ''}${job.error || failed.error || '打包失败'}`)
+          showToast({
+            type: 'error',
+            title: '更新打包失败',
+            message: `${job.error || '打包失败'}${job.logFile ? '（构建输出已在弹窗内展开）' : ''}`,
+          })
+          triggerRefresh()
+          return
+        }
+        setUpdatePkgLog(null)
+        const jarCount = results.reduce((sum, r) => sum + (r.jars || []).length, 0)
+        const firstOutput = results[0]?.outputDir || ''
+        setUpdatePkgResult(results.map(r => `${r.project} → ${r.outputDir}`).join('\n'))
+        if (firstOutput) setPkgLastOutput(firstOutput)
+        showToast({
+          type: 'ok',
+          title: '更新打包完成',
+          message: `已输出 ${jarCount} 个模块 jar 到 ${firstOutput}（模块打包日志见对应工程「运行日志」）`,
+        })
+        triggerRefresh()
+      }
+
+      // 轮询后台任务直到结束；面板被卸载时轮询停止，但服务端任务继续，回到弹窗会按文件夹恢复
+      async function pollPackageJob(jobId) {
+        if (!jobId) return
+        pkgJobIdRef.current = jobId
+        stopPkgPolling()
+        const tick = async () => {
+          if (pkgJobIdRef.current !== jobId) return
+          try {
+            const res = await json('/action', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+              body: JSON.stringify({ action: 'package-status', session: sessionId, workspace, jobId }),
+            })
+            const job = res?.job
+            if (!job) {
+              setPkgRunning(false)
+              setModalBusy(false)
+              return
+            }
+            applyPackageJob(job)
+            if (job.status === 'running') {
+              pkgPollRef.current = setTimeout(() => { void tick() }, 1000)
+            } else {
+              pkgJobIdRef.current = ''
+            }
+          } catch {
+            // 瞬时失败（例如切换视图期间的连接抖动）不终止任务，继续轮询
+            pkgPollRef.current = setTimeout(() => { void tick() }, 1500)
+          }
+        }
+        await tick()
+      }
+
+      useEffect(() => () => stopPkgPolling(), [])
+
       async function submitUpdatePackage() {
         const items = updatePkgItems()
           .map(item => ({
@@ -2354,6 +2516,8 @@ window.__ModuleLoader__.load({
         setModalBusy(true)
         setPkgRunning(true)
         setModalError('')
+        setUpdatePkgResult('')
+        setUpdatePkgLog(null)
         try {
           const res = await json('/action', {
             method: 'POST',
@@ -2366,46 +2530,23 @@ window.__ModuleLoader__.load({
               items,
             }),
           })
-          const results = res.results || []
-          const failed = results.find(r => r.ok === false)
-          if (failed) {
-            // 失败时保留弹窗并展开构建输出，不再只给一个退出码
-            setUpdatePkgLog({ lines: failed.logTail || [], file: failed.logFile || '' })
-            setUpdatePkgResult('')
-            setModalError(`${failed.project}：${failed.error}`)
-            showToast({
-              type: 'error',
-              title: '更新打包失败',
-              message: `${failed.project}：${failed.error}${failed.logFile ? '（构建输出已在弹窗内展开）' : ''}`,
-            })
-            triggerRefresh()
-            return
-          }
-          setUpdatePkgLog(null)
-          const jarCount = results.reduce((sum, r) => sum + (r.jars || []).length, 0)
-          const firstOutput = results[0]?.outputDir || ''
-          setUpdatePkgResult(results.map(r => `${r.project} → ${r.outputDir}`).join('\n'))
-          if (firstOutput) setPkgLastOutput(firstOutput)
-          showToast({
-            type: 'ok',
-            title: '更新打包完成',
-            message: `已输出 ${jarCount} 个模块 jar 到 ${firstOutput}（模块打包日志见对应工程「运行日志」）`,
-          })
-          triggerRefresh()
+          if (!res?.jobId) throw new Error('打包任务启动失败（未返回任务号）')
+          await pollPackageJob(res.jobId)
         } catch (error) {
+          setModalBusy(false)
+          setPkgRunning(false)
           setModalError(error.message)
           // 弹窗可能已被用户关闭：错误同时用 toast 提醒
           showToast({ type: 'error', title: '更新打包失败', message: error.message })
-        } finally {
-          setModalBusy(false)
-          setPkgRunning(false)
         }
       }
 
       async function stopMainRun(mainClassArg = '', targetProject = null) {
         const dir = targetProject?.directory || project?.directory
         if (!dir) return
-        setBusy(true)
+        const busyKey = busyKeyOf(dir, 'main')
+        if (isKeyBusy(busyKey)) return
+        setBusyKey(busyKey, true)
         setActionError('')
         try {
           await json('/action', {
@@ -2429,10 +2570,138 @@ window.__ModuleLoader__.load({
         } catch (error) {
           setActionError(error.message)
         } finally {
-          setBusy(false)
+          setBusyKey(busyKey, false)
           setMainDdOpen(false)
           triggerRefresh()
         }
+      }
+
+      // —— Java 预编译检查：javac 语法/符号校验（输出到临时目录，不影响 target/classes） ——
+      const javaCheckKeyOf = source => `${source?.moduleName || ''}::${source?.relativePath || ''}`
+
+      async function runJavaCheck(target) {
+        if (!project || !target?.relativePath) return
+        const key = javaCheckKeyOf(target)
+        try {
+          const res = await json('/debug/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+            body: JSON.stringify({
+              action: 'check-java',
+              session: sessionId,
+              workspace,
+              project: project.directory,
+              moduleName: target.moduleName || '',
+              relativePath: target.relativePath,
+            }),
+          })
+          const check = res?.check || {}
+          setJavaCheck({
+            key,
+            loading: false,
+            ok: check.ok !== false,
+            diagnostics: Array.isArray(check.diagnostics) ? check.diagnostics : [],
+            partial: check.partial === true,
+            lines: Array.isArray(check.lines) ? check.lines.slice(-20) : [],
+            encoding: check.encoding || '',
+            error: '',
+            ts: Date.now(),
+          })
+        } catch (error) {
+          setJavaCheck({ key, loading: false, ok: true, diagnostics: [], lines: [], error: error.message, ts: Date.now() })
+        }
+      }
+
+      /**
+       * 切换「自动预编译检查」：关闭后打开/保存 .java 不再起 javac（首次还会起 Maven 解析依赖），
+       * 需要时再点一次按钮手动检查。设置按工程持久化。
+       */
+      function toggleAutoJavaCheck() {
+        const next = !autoJavaCheck
+        setAutoJavaCheck(next)
+        if (project) {
+          const savedUi = readPrefs().projectPrefs?.[project.directory]?.ui || {}
+          saveProjectPref(project.directory, { ui: { ...savedUi, autoJavaCheck: next } })
+        }
+        if (!next) {
+          setJavaCheck(null)
+          showToast({ type: 'ok', title: '已关闭自动预编译检查', message: '打开/保存 Java 文件不再调用 javac，可随时点「预编译 关」重新开启' })
+          return
+        }
+        if (openSource && !openSource.notFound && !openSource.textOnly && openSource.relativePath) {
+          void runJavaCheck({ moduleName: openSource.moduleName || '', relativePath: openSource.relativePath })
+        }
+      }
+
+      // 打开 .java（或切换文件）后延迟预编译检查；打开期间不阻塞编辑
+      useEffect(() => {
+        if (effectiveViewMode !== 'app' || activeTab !== 'debug' || !project || project.framework === 'frontend') return
+        if (!openSource || openSource.notFound || openSource.textOnly || !openSource.relativePath) {
+          setJavaCheck(null)
+          return
+        }
+        if (!autoJavaCheck) {
+          // 关闭自动检查：清掉上一次结果，避免显示过期诊断
+          setJavaCheck(current => (current ? null : current))
+          return
+        }
+        const target = { moduleName: openSource.moduleName || '', relativePath: openSource.relativePath }
+        const key = javaCheckKeyOf(target)
+        // 切 Tab、切窗口回来不重复跑 javac：同一文件 2 分钟内的结果直接复用，
+        // 手动保存/「预编译」按钮仍会强制刷新
+        const prev = javaCheckRef.current
+        if (prev && prev.key === key && !prev.loading && Date.now() - (prev.ts || 0) < 120000) return
+        setJavaCheck({ key, loading: true, ok: true, diagnostics: [], lines: [], error: '', ts: Date.now() })
+        const timer = setTimeout(() => { void runJavaCheck(target) }, 450)
+        return () => clearTimeout(timer)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [effectiveViewMode, activeTab, project?.directory, openSource?.relativePath, openSource?.moduleName, openSource?.notFound, openSource?.textOnly, autoJavaCheck])
+
+      useEffect(() => { javaCheckRef.current = javaCheck }, [javaCheck])
+
+      // 当前文件的编译错误行集合（编辑器行号与行背景标红用）
+      function javaErrorLineMap() {
+        if (!openSource || openSource.textOnly || openSource.notFound) return null
+        if (!javaCheck || javaCheck.key !== javaCheckKeyOf(openSource)) return null
+        const errors = (javaCheck.diagnostics || []).filter(item => item.level === 'error')
+        if (!errors.length) return null
+        const map = new Map()
+        for (const item of errors) {
+          if (!map.has(item.line)) map.set(item.line, [])
+          map.get(item.line).push(item.message)
+        }
+        return map
+      }
+
+      // 编辑器上方的编译诊断条：行号可点击跳转，错误多时只列前 6 条
+      function renderJavaDiag() {
+        if (!openSource || openSource.textOnly || openSource.notFound) return null
+        if (!javaCheck || javaCheck.key !== javaCheckKeyOf(openSource)) return null
+        if (javaCheck.loading) {
+          return h('div', { className: 'f10-javadiag f10-javadiag--checking' }, '预编译检查中…')
+        }
+        if (javaCheck.error) {
+          return h('div', { className: 'f10-javadiag f10-javadiag--warn' }, `预编译检查不可用：${javaCheck.error}`)
+        }
+        const errors = (javaCheck.diagnostics || []).filter(item => item.level === 'error')
+        if (!errors.length) return null
+        return h('div', { className: 'f10-javadiag f10-javadiag--error' },
+          h('div', { className: 'f10-javadiag-head' },
+            h('span', null, `预编译发现 ${errors.length} 个错误`),
+            h('span', { className: 'f10-javadiag-hint' }, '点击行号跳转到对应代码位置')),
+          h('div', { className: 'f10-javadiag-list' },
+            errors.map((item, index) => h('button', {
+              type: 'button',
+              key: `${item.line}:${index}`,
+              className: 'f10-javadiag-item',
+              title: `${item.file}:${item.line}`,
+              onClick: () => jumpToLine(item.line),
+            },
+            h('span', { className: 'f10-javadiag-line' }, `第 ${item.line} 行`),
+            h('span', { className: 'f10-javadiag-msg' }, item.message)))),
+          javaCheck.partial
+            ? h('div', { className: 'f10-javadiag-note' }, '存在语法错误时 javac 会跳过符号检查，其余位置的错误修好这条后会自动复查')
+            : null)
       }
 
       function toggleLineBreakpoint(lineNumber) {
@@ -2532,6 +2801,8 @@ window.__ModuleLoader__.load({
             ? { top: editAreaRef.current.scrollTop, left: editAreaRef.current.scrollLeft }
             : null
           await openSourceFile(project, openSource.moduleName, openSource.relativePath, 0)
+          // 保存后重新做一次预编译检查：改动引入的语法/符号错误立即显示在编辑器顶部
+          void runJavaCheck({ moduleName: openSource.moduleName || '', relativePath: openSource.relativePath })
           if (keepScroll) {
             setTimeout(() => {
               const el = editAreaRef.current
@@ -2769,7 +3040,9 @@ window.__ModuleLoader__.load({
           || action === 'hot-deploy-jar'
           || action === 'sync-modules'
           || (target === 'frontend' && action === 'install')
-        if (!targetProject || (!isBackgroundAction && busy) || (!opts.project && pendingSelection)) return
+        // 并发按工程隔离：A 工程正在启动/停止时，B 工程的按钮仍然可用
+        const actBusyKey = busyKeyOf(targetProject?.directory, 'op')
+        if (!targetProject || (!isBackgroundAction && isKeyBusy(actBusyKey)) || (!opts.project && pendingSelection)) return
         if (opts.openLogs) {
           if (targetProject.directory !== selected) {
             selectApp(targetProject, 'logs')
@@ -2779,7 +3052,7 @@ window.__ModuleLoader__.load({
             setMobileListOpen(false)
           }
         }
-        if (!isBackgroundAction) setBusy(true)
+        if (!isBackgroundAction) setBusyKey(actBusyKey, true)
         setActionError('')
         try {
           const payload = {
@@ -2857,13 +3130,14 @@ window.__ModuleLoader__.load({
         } catch (error) {
           setActionError(error.message)
         } finally {
-          if (!isBackgroundAction) setBusy(false)
+          if (!isBackgroundAction) setBusyKey(actBusyKey, false)
         }
       }
 
       async function stopFolderApps(folderObj) {
-        if (!folderObj || busy) return
-        setBusy(true)
+        const folderBusyKey = busyKeyOf(`folder:${folderObj?.path || ''}`, 'stop')
+        if (!folderObj || isKeyBusy(folderBusyKey)) return
+        setBusyKey(folderBusyKey, true)
         setActionError('')
         try {
           await json('/action', {
@@ -2880,7 +3154,7 @@ window.__ModuleLoader__.load({
         } catch (error) {
           setActionError(error.message)
         } finally {
-          setBusy(false)
+          setBusyKey(folderBusyKey, false)
         }
       }
 
@@ -3245,7 +3519,6 @@ window.__ModuleLoader__.load({
       const workspaceSelect = sessionId ? null : h('select', {
         'aria-label': '筛选工作区',
         value: workspace,
-        disabled: busy,
         onChange: event => {
           setWorkspace(event.target.value)
           setSelectedFolder('')
@@ -3304,7 +3577,7 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button',
           className: 'f10-mini-btn f10-mini-btn--stop',
-          disabled: busy || runItem.status === 'stopping',
+          disabled: isDirBusy(item.directory) || runItem.status === 'stopping',
           title: `停止 ${runItem.mainClass || ''}（war 工程不受影响）`,
           onClick: event => {
             event.stopPropagation()
@@ -3344,7 +3617,7 @@ window.__ModuleLoader__.load({
             h('button', {
               type: 'button',
               className: 'f10-mini-btn ' + (itemActive ? 'f10-mini-btn--stop' : 'f10-mini-btn--start'),
-              disabled: busy || itemRuntime.status === 'stopping' || Boolean(itemRuntime.installing),
+              disabled: isDirBusy(item.directory) || itemRuntime.status === 'stopping' || Boolean(itemRuntime.installing),
               onClick: event => {
                 event.stopPropagation()
                 void act(itemActive ? 'stop' : 'start', { project: item, profile: '', openLogs: !itemActive })
@@ -3842,7 +4115,7 @@ window.__ModuleLoader__.load({
                 totalActive > 0 ? h('button', {
                   type: 'button',
                   className: 'f10-mini-btn f10-mini-btn--stop',
-                  disabled: busy,
+                  disabled: isKeyBusy(busyKeyOf(`folder:${folder.path || ''}`, 'stop')),
                   title: '停止该文件夹下所有运行中服务',
                   onClick: event => {
                     event.stopPropagation()
@@ -3941,7 +4214,7 @@ window.__ModuleLoader__.load({
                   ? h('button', {
                     type: 'button',
                     className: 'f10-btn' + (pkgRunning ? ' f10-btn--primary' : ''),
-                    disabled: busy,
+                    disabled: false,
                     title: pkgRunning
                       ? '正在打包，点击重新打开打包窗口'
                       : '打包勾选的依赖模块 jar 与前台资源到工作空间/_docs/更新文档 目录（war 工程本身不打包）',
@@ -3958,20 +4231,20 @@ window.__ModuleLoader__.load({
                 pkgLastOutput ? h('button', {
                   type: 'button',
                   className: 'f10-btn',
-                  disabled: busy,
+                  disabled: false,
                   title: '打开上次打包输出的更新文档日期目录',
                   onClick: () => { void openLocalFolder(pkgLastOutput) },
                 }, icon('folder'), '打开目录') : null,
                 folderActiveApps.length > 0 ? h('button', {
                   type: 'button',
                   className: 'f10-btn f10-btn--danger',
-                  disabled: busy,
+                  disabled: isKeyBusy(busyKeyOf(`folder:${folder.path || ''}`, 'stop')),
                   onClick: () => void stopFolderApps(folder),
                 }, icon('stop'), '全部停止') : null,
                 !sessionId ? h('button', {
                   type: 'button',
                   className: 'f10-btn',
-                  disabled: busy,
+                  disabled: false,
                   title: '从列表移出该文件夹（不删除本地文件）',
                   onClick: () => void removeFolders(folder.path, folder.name),
                 }, '移出列表') : null)),
@@ -4032,31 +4305,31 @@ window.__ModuleLoader__.load({
                     !isAct && needDeps ? h('button', {
                       type: 'button',
                       className: 'f10-btn f10-btn--sm f10-btn--primary',
-                      disabled: busy || installing,
+                      disabled: isDirBusy(app.directory) || installing,
                       onClick: () => { void act('install', { project: app, openLogs: true }) },
                     }, icon('download'), installing ? '安装中…' : `安装依赖 (${app.web?.packageManager || 'pnpm'})`) : null,
                     !isAct ? h('button', {
                       type: 'button',
                       className: 'f10-btn f10-btn--sm' + (needDeps ? '' : ' f10-btn--primary'),
-                      disabled: busy || installing,
+                      disabled: isDirBusy(app.directory) || installing,
                       onClick: () => { void act('start', { project: app, profile: '' }) },
                     }, icon('play'), '启动') : null,
                     isAct ? h('button', {
                       type: 'button',
                       className: 'f10-btn f10-btn--sm',
-                      disabled: busy || rt.status === 'stopping',
+                      disabled: isDirBusy(app.directory) || rt.status === 'stopping',
                       onClick: () => { void act('restart', { project: app }) },
                     }, icon('restart'), '重启') : null,
                     isAct ? h('button', {
                       type: 'button',
                       className: 'f10-btn f10-btn--sm f10-btn--danger',
-                      disabled: busy || rt.status === 'stopping',
+                      disabled: isDirBusy(app.directory) || rt.status === 'stopping',
                       onClick: () => { void act('stop', { project: app }) },
                     }, icon('stop'), '停止') : null,
                     mainActive ? h('button', {
                       type: 'button',
                       className: 'f10-btn f10-btn--sm f10-btn--danger',
-                      disabled: busy || appMainRuns.every(runItem => runItem.status === 'stopping'),
+                      disabled: isDirBusy(app.directory) || appMainRuns.every(runItem => runItem.status === 'stopping'),
                       title: `停止全部 main 调试进程（${appMainRuns.map(runItem => runItem.mainClass || '').join('、')}），war 工程不受影响`,
                       onClick: () => { void stopMainRun('', app) },
                     }, icon('stop'), '停止所有main') : null,
@@ -4154,6 +4427,8 @@ window.__ModuleLoader__.load({
               || (pausedLoc.sourceFile?.relativePath && pausedLoc.sourceFile.relativePath === openSource.relativePath)),
           )
           const findNeedle = codeSearchOpen ? codeSearchQuery.trim().toLowerCase() : ''
+          // 编译错误行（行号 → 消息），用于代码行与行号栏标红
+          const errorLineMap = javaErrorLineMap()
           const matchingLineNos = []
           if (findNeedle && srcDraft) {
             const draftLines = srcDraft.split('\n')
@@ -4409,6 +4684,15 @@ window.__ModuleLoader__.load({
                         setTimeout(() => codeFindInputRef.current?.focus(), 20)
                       },
                     }, icon('search'), '查找') : null,
+                    openSource && !openSource.notFound && !openSource.textOnly ? h('button', {
+                      type: 'button',
+                      className: 'f10-mini-btn f10-mini-btn--ghost',
+                      title: autoJavaCheck
+                        ? '自动预编译检查已开启（打开/保存 Java 文件时用 javac 校验语法与符号，会启动 javac 进程）。点击可关闭以降低 CPU 占用'
+                        : '自动预编译检查已关闭（不再自动起 javac）。点击可重新开启并立即检查当前文件',
+                      'aria-pressed': autoJavaCheck ? 'true' : 'false',
+                      onClick: toggleAutoJavaCheck,
+                    }, '预编译 ', autoJavaCheck ? '开' : '关') : null,
                     pausedLoc && !pausedMatchesOpen ? h('button', {
                       type: 'button',
                       className: 'f10-mini-btn f10-mini-btn--start',
@@ -4420,6 +4704,7 @@ window.__ModuleLoader__.load({
                         }
                       },
                     }, `跳回暂停行 (:${pausedLoc.line})`) : null)),
+                renderJavaDiag(),
                 sourceLoading ? h('div', { style: { padding: '16px', color: 'var(--f10-faint)' } }, '正在读取源码…')
                   : (!openSource ? h('div', { style: { padding: '24px 28px', color: 'var(--f10-faint)', fontSize: '12.5px', lineHeight: 1.9 } },
                     h('div', { style: { fontWeight: 700, color: 'var(--f10-ink)', marginBottom: '6px' } }, '二级沉浸式源码断点工作区：'),
@@ -4436,12 +4721,16 @@ window.__ModuleLoader__.load({
                             const lineNo = idx + 1
                             const hasBp = bpByClassLine.has(`${openSource.fqcn}:${lineNo}`)
                             const isPausedLine = pausedMatchesOpen && pausedLoc?.line === lineNo
+                            const errMsgs = errorLineMap ? errorLineMap.get(lineNo) : null
                             return h('div', {
                               key: lineNo,
                               className: 'f10-dbg-gutter-row'
                                 + (hasBp ? ' f10-dbg-gutter-row--bp' : '')
-                                + (isPausedLine ? ' f10-dbg-gutter-row--paused' : ''),
-                              title: hasBp ? `点击取消第 ${lineNo} 行断点` : `点击在第 ${lineNo} 行设置断点`,
+                                + (isPausedLine ? ' f10-dbg-gutter-row--paused' : '')
+                                + (errMsgs ? ' f10-dbg-gutter-row--err' : ''),
+                              title: errMsgs
+                                ? `第 ${lineNo} 行编译错误：${errMsgs.join('；')}`
+                                : (hasBp ? `点击取消第 ${lineNo} 行断点` : `点击在第 ${lineNo} 行设置断点`),
                               onClick: () => toggleLineBreakpoint(lineNo),
                             },
                             h('span', { className: 'f10-dbg-bp-dot' }),
@@ -4458,11 +4747,18 @@ window.__ModuleLoader__.load({
                             const hasBp = bpByClassLine.has(`${openSource.fqcn}:${lineNo}`)
                             const isPausedLine = pausedMatchesOpen && pausedLoc?.line === lineNo
                             const isFindLine = Boolean(activeFindLine && activeFindLine === lineNo)
+                            const errMsgs = errorLineMap ? errorLineMap.get(lineNo) : null
                             const cls = 'f10-dbg-line'
                               + (hasBp ? ' f10-dbg-line--bp' : '')
                               + (isPausedLine ? ' f10-dbg-line--paused' : '')
                               + (isFindLine ? ' f10-dbg-line--find' : '')
-                            return h('div', { key: lineNo, 'data-line': lineNo, className: cls },
+                              + (errMsgs ? ' f10-dbg-line--err' : '')
+                            return h('div', {
+                              key: lineNo,
+                              'data-line': lineNo,
+                              className: cls,
+                              title: errMsgs ? errMsgs.join('\n') : undefined,
+                            },
                               h('span', { className: 'f10-dbg-src' }, renderJavaLine(lineText, findNeedle)))
                           })),
                           srcVsbar.total > srcVsbar.page + 4 ? h('div', {

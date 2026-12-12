@@ -10,6 +10,89 @@ import { javaArchitecture, resolveJrebelJvmOption } from './jrebel.js'
 
 export { resolveJrebelJvmOption } from './jrebel.js'
 
+/**
+ * 判断字节是否为合法 UTF-8：用于选择 javac 的 -encoding。
+ * 之前无条件「UTF-8 失败就重试 GBK」，会把 UTF-8 文件里的真实语法错误
+ * 换成 GBK 的「不可映射字符」噪声，且中文注释行也被误报。
+ * @param buf - 源文件原始字节
+ * @returns true 表示可以按 UTF-8 编译
+ */
+function isUtf8Text(buf) {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buf)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 诊断输出是否属于编码问题（用于决定是否值得换编码重试） */
+function hasEncodingIssue(lines) {
+  return (lines || []).some(line => /unmappable|不可映射|编码|encoding/i.test(String(line)))
+}
+
+/**
+ * 按源文件字节解码为文本（补偿编译需要改写源码行）。
+ * @param buf - 源文件原始字节
+ * @param preferUtf8 - 是否为合法 UTF-8（否则按 GBK 解码）
+ * @returns 解码后的源码文本；解码失败时退回 UTF-8
+ */
+function decodeSourceText(buf, preferUtf8 = true) {
+  if (!buf) return ''
+  try {
+    return new TextDecoder(preferUtf8 ? 'utf-8' : 'gbk').decode(buf)
+  } catch {
+    try {
+      return new TextDecoder('utf-8').decode(buf)
+    } catch {
+      return ''
+    }
+  }
+}
+
+/**
+ * 解析 javac 诊断输出为结构化错误行：`文件:行号: error: 消息`（兼容中文 locale 的错误/警告）。
+ * @param lines - javac 原始输出行
+ * @param sourceFile - 当前编译的源文件绝对路径（用于过滤其它文件的诊断）
+ * @returns 去重后的诊断列表（行号、级别、消息）
+ */
+function parseJavacDiagnostics(lines, sourceFile = '') {
+  const target = String(sourceFile || '').replace(/\\/g, '/').toLowerCase()
+  const seen = new Set()
+  const diagnostics = []
+  for (const raw of lines || []) {
+    const match = String(raw).match(/^(.*?\.java):(\d+):\s*(error|warning|错误|警告|致命错误)[:：]\s*(.*)$/i)
+    if (!match) continue
+    const file = match[1].replace(/\\/g, '/')
+    if (target && !file.toLowerCase().endsWith(target.split('/').pop() || '')) continue
+    const line = Number(match[2])
+    const level = /warn|警告/i.test(match[3]) ? 'warning' : 'error'
+    const message = String(match[4] || '').trim()
+    const key = `${file}:${line}:${level}:${message}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    diagnostics.push({ file, line, level, message })
+  }
+  return diagnostics
+}
+
+/**
+ * 判断 javac 诊断是否属于「语法/解析」错误。
+ * javac 的特性是：只要解析阶段出现一条语法错误，就会整体跳过符号与类型检查，
+ * 于是同一个文件里其它位置的「找不到符号」等错误全部不再输出；
+ * 而 IDEA 用自己的解析器能同时给出多处错误。识别出这类错误后做一次补偿编译。
+ * @param message - javac 诊断消息
+ * @returns true 表示语法/解析类错误
+ */
+function isSyntaxErrorMessage(message) {
+  const text = String(message || '')
+  // 先排除语义类错误：即使中英文措辞里带 expected/缺少 等字样，也不应当命中
+  if (/cannot find symbol|找不到符号|程序包.*不存在|package .* does not exist|incompatible types|不兼容的类型|cannot be applied|无法应用|is abstract|abstract|未覆盖|方法.*未定义|has private access|private/i.test(text)) {
+    return false
+  }
+  return /illegal start|illegal character|illegal escape|unclosed|expected|not a statement|reached end of file|invalid method declaration|class, interface, or enum expected|malformed|非法的|未结束|需要|缺少|不是语句|无效的|意外的|应输入|无法解析的?标志/i.test(text)
+}
+
 export const LAUNCHER = 'gradle.bat'
 export const PNPM_LAUNCHER = 'pnpm.cmd'
 export const DEFAULT_DEBUG_PORT = 5005
@@ -492,6 +575,42 @@ export function createRunner({
   // 单文件编译的第三方依赖 classpath 缓存（按 war 工程目录，30 分钟）
   const depClasspathCache = new Map()
   const DEP_CLASSPATH_TTL_MS = 30 * 60 * 1000
+  // 磁盘缓存有效期更长：Maven 解析 classpath 会起一个完整 JVM，重启 DSH 后不该再付一次
+  const DEP_CLASSPATH_DISK_TTL_MS = 12 * 60 * 60 * 1000
+
+  /** 依赖 classpath 磁盘缓存文件路径（按工程目录 + maven settings 区分） */
+  function depClasspathCachePath(projectDir, mavenSettings = '') {
+    const key = createHash('sha1').update(`${String(projectDir).toLowerCase()}::${mavenSettings || ''}`).digest('hex').slice(0, 16)
+    return win32.join(tmpdir(), `dsh-f10-depcp-${key}.json`)
+  }
+
+  /**
+   * 读取依赖 classpath 磁盘缓存：pom.xml 改动过（mtime 变化）或超期即视为失效，
+   * 避免 pom 加了依赖后仍然用旧 classpath 编译。
+   */
+  async function readDepClasspathDiskCache(projectDir, mavenSettings = '', now = Date.now()) {
+    const file = depClasspathCachePath(projectDir, mavenSettings)
+    const raw = await readFile(file, 'utf8').catch(() => '')
+    if (!raw) return null
+    let parsed = null
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return null
+    }
+    if (!parsed?.deps || !(now - Number(parsed.at) < DEP_CLASSPATH_DISK_TTL_MS)) return null
+    const pomStat = await stat(win32.join(projectDir, 'pom.xml')).catch(() => null)
+    if (!pomStat?.isFile()) return null
+    if (Number(parsed.pomMtimeMs) !== Math.round(pomStat.mtimeMs)) return null
+    return { deps: String(parsed.deps), at: Number(parsed.at) }
+  }
+
+  /** 写入依赖 classpath 磁盘缓存（记录 pom.xml 的 mtime 作为失效条件） */
+  async function writeDepClasspathDiskCache(projectDir, deps, at = Date.now(), mavenSettings = '') {
+    const pomStat = await stat(win32.join(projectDir, 'pom.xml')).catch(() => null)
+    const payload = { deps, at, pomMtimeMs: pomStat?.isFile() ? Math.round(pomStat.mtimeMs) : 0 }
+    await writeFile(depClasspathCachePath(projectDir, mavenSettings), JSON.stringify(payload), 'utf8')
+  }
   // 单文件编译互斥：同一文件 javac 进行中时跳过重复请求，避免并发写同一 class
   const singleFileCompiling = new Set()
   let closed = false
@@ -2295,19 +2414,26 @@ export function createRunner({
    * 不触发模块 jar/install。第三方依赖 classpath 按 war 解析并缓存（30 分钟），
    * 编码先 UTF-8 失败自动 GBK 重试一次。JRebel 监听 target/classes 目录即热更新。
    */
-  async function compileSingleFile(project, { moduleName = '', relativePath = '' } = {}) {
-    // 互斥包装：同一文件 javac 进行中时跳过重复触发
-    const compileKey = `${project.directory}::${moduleName}::${relativePath}`
+  async function compileSingleFile(project, { moduleName = '', relativePath = '', check = false } = {}) {
+    // 互斥包装：同一文件 javac 进行中时跳过重复触发（预编译检查与保存编译分开计数）
+    const compileKey = `${project.directory}::${moduleName}::${relativePath}${check ? '::check' : ''}`
     if (singleFileCompiling.has(compileKey)) return { skipped: true, className: relativePath }
     singleFileCompiling.add(compileKey)
     try {
-      return await compileSingleFileInner(project, { moduleName, relativePath })
+      return await compileSingleFileInner(project, { moduleName, relativePath, check })
     } finally {
       singleFileCompiling.delete(compileKey)
     }
   }
 
-  async function compileSingleFileInner(project, { moduleName = '', relativePath = '' } = {}) {
+  /** 预编译检查：只做 javac 语法/符号校验（输出到临时目录），返回结构化诊断而不抛错 */
+  async function checkJavaFile(project, { moduleName = '', relativePath = '' } = {}) {
+    const result = await compileSingleFile(project, { moduleName, relativePath, check: true })
+    if (result?.skipped) return { ok: true, skipped: true, diagnostics: [] }
+    return result
+  }
+
+  async function compileSingleFileInner(project, { moduleName = '', relativePath = '', check = false } = {}) {
     if (closed) throw new Error('插件正在关闭')
     if (!relativePath || !/\.java$/i.test(relativePath)) throw new Error('仅支持编译 .java 源文件')
     const envSnap = await readEnvSnapshot()
@@ -2325,12 +2451,21 @@ export function createRunner({
     const sourceFile = win32.join(mod.directory, 'src', 'main', 'java', ...String(relativePath).split(/[\\/]/))
     const sourceStat = await stat(sourceFile).catch(() => null)
     if (!sourceStat?.isFile()) throw new Error('源文件不存在：' + sourceFile)
-    const classesDir = win32.join(mod.directory, 'target', 'classes')
+    // check 模式（保存前/打开时的预编译检查）输出到临时目录，不污染 target/classes 也不触发 JRebel 重载
+    const classesDir = check
+      ? win32.join(tmpdir(), `dsh-f10-javacheck-${createHash('sha1').update(`${project.directory}::${relativePath}`).digest('hex').slice(0, 12)}`)
+      : win32.join(mod.directory, 'target', 'classes')
     await mkdir(classesDir, { recursive: true })
 
-    // 第三方依赖 classpath：按 war 解析并缓存，避免每次保存都跑 maven
+    // 第三方依赖 classpath：按 war 解析并缓存，避免每次保存都跑 maven。
+    // 内存缓存之外再做磁盘缓存：dependency:build-classpath 会起一个完整的 Maven JVM（很吃 CPU），
+    // 只靠内存缓存的话每次重启 DSH 或隔 30 分钟都会重跑一次。
     const now = Date.now()
-    const cached = depClasspathCache.get(project.directory)
+    let cached = depClasspathCache.get(project.directory)
+    if (!cached || now - cached.at > DEP_CLASSPATH_TTL_MS) {
+      cached = await readDepClasspathDiskCache(project.directory, toolchain.mavenSettings, now)
+      if (cached) depClasspathCache.set(project.directory, cached)
+    }
     let deps = cached?.deps || ''
     if (!deps || now - cached.at > DEP_CLASSPATH_TTL_MS) {
       const cpFile = win32.join(tmpdir(), `dsh-f10-single-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
@@ -2358,6 +2493,8 @@ export function createRunner({
       }
       deps = (await readFile(cpFile, 'utf8')).replace(/\r?\n/g, '').trim()
       depClasspathCache.set(project.directory, { deps, at: now })
+      await writeDepClasspathDiskCache(project.directory, deps, now, toolchain.mavenSettings).catch(() => {})
+      await rm(cpFile, { force: true }).catch(() => {})
     }
 
     const classpath = [
@@ -2373,9 +2510,12 @@ export function createRunner({
     }
     const startedAt = Date.now()
 
-    const runOnce = async encoding => {
+    // javac 是短命 JVM：关掉 C2 分层编译并改用串行 GC，能明显降低启动阶段的 CPU 峰值，
+    // 预编译检查只追求「快出错」，不需要长跑优化
+    const javacJvmFlags = ['-J-XX:TieredStopAtLevel=1', '-J-XX:+UseSerialGC', '-J-Xmx512m']
+    const runOnce = async (encoding, file = sourceFile, outDir = classesDir) => {
       const handle = await spawnTerminal({
-        argv: [javacExe, '-encoding', encoding, '-d', classesDir, sourceFile],
+        argv: [javacExe, ...javacJvmFlags, '-encoding', encoding, '-d', outDir, file],
         cwd: mod.directory,
         env,
         rows: 40,
@@ -2399,27 +2539,111 @@ export function createRunner({
       handle.output.once('end', flush)
       const outcome = await handle.done
       flush()
-      return { exitCode: outcome?.exitCode ?? 1, lines: lines.slice(-40) }
+      // 保留完整输出用于诊断解析（每条错误含源码行+插入符+symbol 说明，截断会把前面的错误整条丢掉），
+      // 另给调用方一个尾部切片用于展示
+      return { exitCode: outcome?.exitCode ?? 1, lines, tail: lines.slice(-40) }
     }
 
-    let attempt = await runOnce('UTF-8')
-    let encoding = 'UTF-8'
-    if (attempt.exitCode !== 0) {
-      // Epoint 部分老工程源码是 GBK：UTF-8 失败自动按 GBK 重试一次
-      attempt = await runOnce('GBK')
-      encoding = 'GBK'
+    // 编码按文件实际字节决定：合法 UTF-8 就只用 UTF-8，避免被 GBK 重试的编码噪声覆盖真实语法错误
+    const sourceBytes = await readFile(sourceFile).catch(() => null)
+    const sourceIsUtf8 = sourceBytes ? isUtf8Text(sourceBytes) : true
+    const primaryEncoding = sourceIsUtf8 ? 'UTF-8' : 'GBK'
+    let attempt = await runOnce(primaryEncoding)
+    let encoding = primaryEncoding
+    // 只在输出确实抱怨编码时才换编码重试：每次重试都是一整个 javac 进程（很吃 CPU），
+    // 语法错误导致的失败重试一次毫无意义，纯粹浪费一次 JVM 启动。
+    if (attempt.exitCode !== 0 && hasEncodingIssue(attempt.lines)) {
+      const fallbackEncoding = primaryEncoding === 'UTF-8' ? 'GBK' : 'UTF-8'
+      const second = await runOnce(fallbackEncoding)
+      if (second.exitCode === 0 || !hasEncodingIssue(second.lines)) {
+        attempt = second
+        encoding = fallbackEncoding
+      }
     }
+    /**
+     * 补偿编译：javac 一旦有语法错误就整体跳过符号/类型检查，导致同一文件里其它位置的
+     * 「找不到符号 / 类型不匹配」完全不输出，用户只能看到一处错误。
+     * 这里把报语法错误的行临时置空（只改内容不改行数）后再编译一次：
+     * 只要补偿编译能通过解析，就把它的语义错误合并回原始行号，一次列出全部出错位置。
+     * 解析仍失败时继续跳过新冒出的语法行（最多 3 轮），避免第一条错误遮住后面所有错误。
+     */
+    const salvageDiagnostics = async (syntaxDiagnostics, original) => {
+      const text = sourceBytes ? decodeSourceText(sourceBytes, sourceIsUtf8) : ''
+      if (!text) return null
+      const allLines = text.split(/\r?\n/)
+      const patched = allLines.slice()
+      const skipped = new Set()
+      const writeSalvage = async () => {
+        const salvageFile = win32.join(classesDir, 'salvage', basename(sourceFile))
+        await mkdir(win32.dirname(salvageFile), { recursive: true })
+        // 回写固定 UTF-8，因此补偿编译也固定按 UTF-8 读，避免二次编码噪声
+        await writeFile(salvageFile, patched.join('\n'), 'utf8')
+        const salvageOut = win32.join(classesDir, 'salvage-classes')
+        await mkdir(salvageOut, { recursive: true })
+        const result = await runOnce('UTF-8', salvageFile, salvageOut)
+        return { parsed: parseJavacDiagnostics(result.lines, salvageFile), salvageFile }
+      }
+      // 第一轮只跳过最早的一条语法错误：后面的解析错误多半是它带出来的级联
+      let current = syntaxDiagnostics.slice().sort((left, right) => left.line - right.line).slice(0, 1)
+      for (let round = 0; round < 3 && current.length; round++) {
+        for (const item of current) {
+          const num = item.line
+          if (!Number.isInteger(num) || num < 1 || num > patched.length || skipped.has(num)) continue
+          skipped.add(num)
+          patched[num - 1] = '// dsh-f10 预编译检查已临时跳过该行'
+        }
+        if (!skipped.size) return null
+        const { parsed } = await writeSalvage()
+        const broken = parsed.filter(item => item.level === 'error' && isSyntaxErrorMessage(item.message))
+        if (broken.length) {
+          current = broken
+          continue
+        }
+        const seen = new Set(original.map(item => `${item.line}:${item.message}`))
+        const merged = original.slice()
+        for (const item of parsed) {
+          if (item.level !== 'error' || skipped.has(item.line)) continue
+          const key = `${item.line}:${item.message}`
+          if (seen.has(key)) continue
+          seen.add(key)
+          merged.push({ ...item, file: sourceFile })
+        }
+        merged.sort((left, right) => left.line - right.line)
+        return merged
+      }
+      return null
+    }
+
     if (attempt.exitCode !== 0) {
+      let diagnostics = parseJavacDiagnostics(attempt.lines, sourceFile)
+      // 展示用尾部：把「含诊断头的行」优先保留，避免展示片段里一条错误都看不到
+      const tail = attempt.lines.filter(line => /\.java:\d+:\s*(?:error|warning|错误|警告)/i.test(line)).slice(-40)
+      const tailLines = tail.length ? tail : attempt.lines.slice(-40)
+      if (check) {
+        // 语法错误会让 javac 跳过符号检查：补偿编译把其它位置的语义错误补回来
+        const syntaxDiagnostics = diagnostics.filter(item => item.level === 'error' && isSyntaxErrorMessage(item.message))
+        let partial = false
+        if (syntaxDiagnostics.length) {
+          const merged = await salvageDiagnostics(syntaxDiagnostics, diagnostics).catch(() => null)
+          if (merged) diagnostics = merged
+          else partial = true
+        }
+        return { ok: false, encoding, diagnostics, partial, lines: tailLines, sourceFile }
+      }
       if (!attempt.lines.length) {
         throw new Error('javac 编译失败：进程无输出（请检查「环境配置」中 F9 的 JDK 路径是否正确，javac.exe 是否存在）')
       }
-      const detail = attempt.lines.join('；')
-      throw new Error(`javac 编译失败：${detail.slice(0, 600)}`)
+      const detail = tailLines.join('；')
+      const failure = new Error(`javac 编译失败：${detail.slice(0, 600)}`)
+      failure.diagnostics = diagnostics
+      failure.lines = tailLines
+      throw failure
     }
 
     const relativeSlash = String(relativePath).replace(/\\/g, '/')
     const className = `${relativeSlash.slice(0, -'.java'.length).replace(/\//g, '.')}`
     const ms = Date.now() - startedAt
+    if (check) return { ok: true, encoding, ms, className, diagnostics: [] }
     // 编译结果写入该工程活跃的 main 调试运行日志（存在时），便于在调试页查看
     for (const [, runItem] of runs.entries()) {
       if (runItem?.mainRun && runItem.active && runItem.project?.directory === project.directory) {
@@ -2577,6 +2801,7 @@ export function createRunner({
     restartFrontend,
     hotCompile,
     compileSingleFile,
+    checkJavaFile,
     clearLogs,
     list,
     async dispose() {

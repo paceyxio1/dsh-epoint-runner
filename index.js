@@ -449,6 +449,92 @@ export function apply(ctx, options = {}) {
     return { workspaces, ...grouped }
   }
 
+  // ——— 更新打包后台任务：与请求生命周期解耦，切换视图/关闭弹窗都不会中断构建 ———
+  const packageJobs = new Map()
+  const PACKAGE_JOB_KEEP = 20
+
+  function publicPackageJob(job) {
+    return {
+      id: job.id,
+      status: job.status,
+      folderPath: job.folderPath,
+      startedAt: job.startedAt,
+      finishedAt: job.finishedAt,
+      results: job.results,
+      error: job.error,
+      logTail: job.logTail,
+      logFile: job.logFile,
+      progress: job.progress,
+    }
+  }
+
+  /** 同一文件夹下最近一次打包任务（用于弹窗重开后恢复进度/结果） */
+  function findLatestPackageJob(folderPath) {
+    const key = String(folderPath || '').toLowerCase()
+    let latest = null
+    for (const job of packageJobs.values()) {
+      const same = !key || String(job.folderPath || '').toLowerCase() === key
+      if (!same) continue
+      if (!latest || job.startedAt >= latest.startedAt) latest = job
+    }
+    return latest
+  }
+
+  function startPackageJob({ folderPath, items }) {
+    // 同一文件夹已有任务在跑时复用，避免重复点击并行起多个 Maven 构建（会互相抢本地仓库锁）
+    const running = [...packageJobs.values()].find(job => job.status === 'running'
+      && String(job.folderPath || '').toLowerCase() === String(folderPath || '').toLowerCase())
+    if (running) return running
+    const job = {
+      id: `pkg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      status: 'running',
+      folderPath: folderPath || '',
+      startedAt: Date.now(),
+      finishedAt: 0,
+      results: [],
+      error: '',
+      logTail: [],
+      logFile: '',
+      progress: { index: 0, total: items.length, project: '' },
+    }
+    packageJobs.set(job.id, job)
+    // 只保留最近的若干个任务，避免长期运行后无限增长
+    if (packageJobs.size > PACKAGE_JOB_KEEP) {
+      const oldest = [...packageJobs.values()].sort((a, b) => a.startedAt - b.startedAt)[0]
+      if (oldest && oldest.status !== 'running') packageJobs.delete(oldest.id)
+    }
+
+    void (async () => {
+      try {
+        for (let index = 0; index < items.length; index++) {
+          const item = items[index]
+          job.progress = { index, total: items.length, project: item.project?.name || '' }
+          const result = await runner.updatePackage(item.project, {
+            modules: item.modules,
+            folderPath,
+            configs: item.configs,
+          })
+          job.results.push({ project: item.project?.name || '', ...result })
+          if (result?.ok === false) {
+            job.status = 'failed'
+            job.error = result.error || '打包失败'
+            job.logTail = result.logTail || []
+            job.logFile = result.logFile || ''
+            break
+          }
+        }
+        if (job.status === 'running') job.status = 'done'
+      } catch (error) {
+        job.status = 'failed'
+        job.error = error?.message || String(error)
+      } finally {
+        job.finishedAt = Date.now()
+        job.progress = { index: job.progress.total, total: job.progress.total, project: '' }
+      }
+    })()
+    return job
+  }
+
   async function findProjectInScope(session, workspace, projectDir) {
     const scope = await resolveScopedProjects(session, workspace, false)
     if (scope.error) return { error: scope.error, status: scope.status }
@@ -599,7 +685,7 @@ export function apply(ctx, options = {}) {
       const items = Array.isArray(body.items) ? body.items : []
       if (!items.length) return json({ error: '请勾选要打包的模块工程' }, 400)
       const folderPath = typeof body.folderPath === 'string' && body.folderPath.trim() ? body.folderPath.trim() : ''
-      const results = []
+      const resolvedItems = []
       for (const item of items) {
         const hasModules = Array.isArray(item.modules) && item.modules.length > 0
         const hasConfigs = Array.isArray(item.configs) && item.configs.length > 0
@@ -624,17 +710,24 @@ export function apply(ctx, options = {}) {
             maven: {},
           }
         }
-        results.push({
-          project: project.name,
-          ...(await runner.updatePackage(project, {
-            modules: item.modules,
-            folderPath,
-            configs: (Array.isArray(item.configs) ? item.configs : []).filter(c => typeof c === 'string' && c),
-          })),
+        resolvedItems.push({
+          project,
+          modules: item.modules,
+          configs: (Array.isArray(item.configs) ? item.configs : []).filter(c => typeof c === 'string' && c),
         })
       }
-      if (!results.length) return json({ error: '没有可打包的模块工程' }, 400)
-      return json({ results })
+      if (!resolvedItems.length) return json({ error: '没有可打包的模块工程' }, 400)
+      // 打包放到后台任务执行：返回 jobId 后由前端轮询，切换 Chat/其它标签不会中断构建，
+      // 弹窗关掉再打开也能按文件夹找回正在进行的任务进度
+      const job = startPackageJob({ folderPath, items: resolvedItems })
+      return json({ jobId: job.id, job: publicPackageJob(job) })
+    }
+
+    if (body?.action === 'package-status') {
+      const jobId = typeof body.jobId === 'string' ? body.jobId.trim() : ''
+      const folderPath = typeof body.folderPath === 'string' ? body.folderPath.trim() : ''
+      const job = jobId ? packageJobs.get(jobId) : findLatestPackageJob(folderPath)
+      return json({ job: job ? publicPackageJob(job) : null })
     }
 
     const found = await findProjectInScope(body?.session, body?.workspace, body?.project)
@@ -1117,6 +1210,14 @@ export function apply(ctx, options = {}) {
         relativePath: body.relativePath || '',
       })
       return json({ compiled, debug: debuggerManager.state(project.directory) })
+    }
+    if (body?.action === 'check-java') {
+      // 预编译检查：javac 语法/符号校验（输出到临时目录），把编译错误作为结构化诊断返回给编辑器
+      const check = await runner.checkJavaFile(project, {
+        moduleName: body.moduleName || '',
+        relativePath: body.relativePath || '',
+      })
+      return json({ check })
     }
     if (body?.action === 'thread-dump') {
       const res = await debuggerManager.threadDump(project, {
