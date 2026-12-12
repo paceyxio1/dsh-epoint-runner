@@ -1,4 +1,4 @@
-import { execFile, spawn, spawnSync } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { access, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import { promisify } from 'node:util'
@@ -782,18 +782,32 @@ export async function findSourceForLocation(project, fqcn, fileHint = '') {  if 
   return null
 }
 
-function defaultRunExec(command, args, options = {}) {
-  const result = spawnSync(command, args, {
-    encoding: 'utf8',
-    timeout: options.timeout ?? 10_000,
-    windowsHide: true,
-    env: options.env ?? process.env,
-  })
-  return {
-    status: result.status,
-    stdout: result.stdout || '',
-    stderr: result.stderr || '',
-    error: result.error,
+/**
+ * 异步执行外部命令（线程转储用）。
+ * 原来用 spawnSync：一次 `jstack` 最坏会把 DSH 宿主的事件循环阻塞十几秒，
+ * 期间所有会话、所有 HTTP 路由和流式输出全部停住；改异步后请求期间不再冻结。
+ * @returns {{status:number, stdout:string, stderr:string, error?:Error}} 与 spawnSync 兼容的结果
+ */
+async function defaultRunExec(command, args, options = {}) {
+  try {
+    const { stdout, stderr } = await execFileAsync(command, args, {
+      encoding: 'utf8',
+      timeout: options.timeout ?? 10_000,
+      windowsHide: true,
+      maxBuffer: 32 * 1024 * 1024,
+      env: options.env ?? process.env,
+    })
+    return { status: 0, stdout: stdout || '', stderr: stderr || '', error: undefined }
+  } catch (error) {
+    // execFile 在「非 0 退出码」和「进程没跑起来/超时」两种情况下都会抛：
+    // 前者属于命令执行失败（有 stdout），后者才是真正的 spawn/超时错误
+    const code = typeof error?.code === 'number' ? error.code : null
+    return {
+      status: code ?? 1,
+      stdout: String(error?.stdout ?? ''),
+      stderr: String(error?.stderr ?? ''),
+      error: code === null ? error : undefined,
+    }
   }
 }
 
@@ -808,13 +822,13 @@ export async function captureThreadDump(project, { port, toolchainOverrides = {}
   }
 
   const psCmd = `Get-NetTCPConnection -LocalPort ${targetPort} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess`
-  const pidResult = execSyncFn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], { timeout: 6000 })
+  const pidResult = await execSyncFn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], { timeout: 6000 })
   const pidText = String(pidResult.stdout || '').trim()
   if (!/^\d+$/.test(pidText) || pidText === '0') {
     throw new Error(`未找到监听端口 ${targetPort} 的运行中 Java 进程`)
   }
 
-  const jstackRes = execSyncFn(tools.jstackExe, ['-l', pidText], {
+  const jstackRes = await execSyncFn(tools.jstackExe, ['-l', pidText], {
     timeout: 10_000,
     env: {
       ...process.env,

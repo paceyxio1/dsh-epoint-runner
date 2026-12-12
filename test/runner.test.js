@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -2381,4 +2382,166 @@ test('checkJavaFile reuses the on-disk dependency classpath cache after a restar
   } finally {
     await rm(base, { recursive: true, force: true })
   }
+})
+
+test('checkJavaFile reuses an aged on-disk classpath cache instead of rerunning Maven', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-depcp-aged-'))
+  let cacheFile = ''
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    await mkdir(warDir, { recursive: true })
+    const pomFile = join(warDir, 'pom.xml')
+    await writeFile(pomFile, '<project></project>', 'utf8')
+    const relPath = 'standard/Aged.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Aged.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, 'package standard;\npublic class Aged { }\n', 'utf8')
+    // 预置一条「45 分钟前」的磁盘缓存：超出内存 TTL(30 分钟)，但仍在磁盘 TTL(12 小时) 内且 pom 未改
+    const pomStat = await stat(pomFile)
+    const key = createHash('sha1').update(`${warDir.toLowerCase()}::${f9Toolchain.mavenSettings}`).digest('hex').slice(0, 16)
+    cacheFile = join(tmpdir(), `dsh-f10-depcp-${key}.json`)
+    await writeFile(cacheFile, JSON.stringify({
+      deps: 'D:/.m2/repo/com/epoint/aged.jar',
+      at: Date.now() - 45 * 60 * 1000,
+      pomMtimeMs: Math.round(pomStat.mtimeMs),
+    }), 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    const commands = []
+    const { runner } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        commands.push(spec)
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar', 'utf8')
+          setImmediate(() => child.exit(0))
+          return child
+        }
+        setImmediate(() => child.exit(0))
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.ok(!commands.some(spec => spec.argv.includes('dependency:build-classpath')))
+    const javacSpec = commands.find(spec => spec.argv.some(arg => /javac\.exe$/i.test(String(arg))))
+    assert.ok(javacSpec)
+    assert.match(javacSpec.env.CLASSPATH, /aged\.jar/)
+    await runner.dispose()
+  } finally {
+    if (cacheFile) await rm(cacheFile, { force: true }).catch(() => {})
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('checkJavaFile deletes its temporary compile directory after the check', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-javacheck-cleanup-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    const relPath = 'standard/Clean.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Clean.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, 'package standard;\npublic class Clean { }\n', 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    let outDir = ''
+    const { runner } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar', 'utf8')
+          setImmediate(() => child.exit(0))
+          return child
+        }
+        outDir = spec.argv[spec.argv.indexOf('-d') + 1] || ''
+        setImmediate(() => child.exit(0))
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const check = await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(check.ok, true)
+    assert.ok(outDir.includes('dsh-f10-javacheck-'))
+    // 检查结束即删除临时目录，避免每个检查过的文件都在 %TEMP% 留一份 .class
+    await assert.rejects(stat(outDir), error => error.code === 'ENOENT')
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('stop reports a timeout instead of hanging when the process never exits', async () => {
+  const { runner, processes } = fixture({
+    stopConfirmMs: 30,
+    async spawnTerminal() {
+      const output = new PassThrough()
+      let exit
+      const done = new Promise(resolve => { exit = resolve })
+      const child = {
+        output, done, signals: 0, forced: 0,
+        exit(exitCode) { output.end(); exit({ exitCode }) },
+        // 收到 SIGINT 与 terminate 都不退出：模拟卡住的子进程
+        async signalForeground() { child.signals++ },
+        async terminate() { child.forced++ },
+      }
+      processes.push(child)
+      return child
+    },
+  })
+  const started = runner.start(project)
+  await tick()
+  const startedStatus = runner.status(project.directory)
+  assert.equal(startedStatus.status, 'starting')
+  const stopped = await runner.stop(project.directory)
+  assert.equal(stopped.status, 'failed')
+  assert.match(stopped.error, /停止超时/)
+  assert.equal(processes[0].forced, 1)
+  void started
+  await runner.dispose()
 })

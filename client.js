@@ -1092,6 +1092,17 @@ window.__ModuleLoader__.load({
       const appActive = Boolean(runtime?.active)
       const pendingSelection = Boolean(effectiveViewMode === 'app' && selected && project && selected !== project.directory)
 
+      // 选中的工程已被移出列表/路径失效时自动回退到当前文件夹的第一个工程：
+      // 否则 pendingSelection 恒为 true，启动/停止/保存配置按钮会永久置灰且没有任何提示
+      useEffect(() => {
+        if (effectiveViewMode !== 'app' || !projects.length) return
+        if (!selected || projectByDir.has(selected)) return
+        const fallback = activeFolderObj?.apps?.[0]?.directory || projects[0].directory
+        if (!fallback || fallback === selected || !projectByDir.has(fallback)) return
+        setSelected(fallback)
+        writePrefs({ selected: fallback })
+      }, [effectiveViewMode, projects, selected, projectByDir, activeFolderObj])
+
       // main 调试进程列表（每个主类独立一个进程，可同时运行）
       const mainRunList = project
         ? ((project.directory === data?.selected

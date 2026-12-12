@@ -93,6 +93,19 @@ function isSyntaxErrorMessage(message) {
   return /illegal start|illegal character|illegal escape|unclosed|expected|not a statement|reached end of file|invalid method declaration|class, interface, or enum expected|malformed|非法的|未结束|需要|缺少|不是语句|无效的|意外的|应输入|无法解析的?标志/i.test(text)
 }
 
+/**
+ * 预编译检查的临时输出目录：按「工程 + 模块 + 文件」区分，检查结束后由调用方删除，
+ * 避免每个检查过的源文件都在 %TEMP% 留下一个带 .class 的目录。
+ * @param projectDir - 工程根目录
+ * @param moduleName - 模块名（同名相对路径的两个模块不能共用目录）
+ * @param relativePath - 相对源码路径
+ * @returns 临时目录绝对路径
+ */
+function javaCheckDirOf(projectDir, moduleName, relativePath) {
+  const key = `${projectDir}::${moduleName || ''}::${relativePath}`
+  return win32.join(tmpdir(), `dsh-f10-javacheck-${createHash('sha1').update(key).digest('hex').slice(0, 12)}`)
+}
+
 export const LAUNCHER = 'gradle.bat'
 export const PNPM_LAUNCHER = 'pnpm.cmd'
 export const DEFAULT_DEBUG_PORT = 5005
@@ -566,6 +579,8 @@ export function createRunner({
   portBusy = portIsBusy,
   listening = applicationIsListening,
   stopGraceMs = 5000,
+  // 进程被 terminate 之后最多等多久确认退出：不能无限等，否则停止请求会永久挂起
+  stopConfirmMs = 0,
 }) {
   const hasCustomCheckLauncher = typeof checkLauncher === 'function'
   const verifyLauncherBin = hasCustomCheckLauncher
@@ -611,8 +626,89 @@ export function createRunner({
     const payload = { deps, at, pomMtimeMs: pomStat?.isFile() ? Math.round(pomStat.mtimeMs) : 0 }
     await writeFile(depClasspathCachePath(projectDir, mavenSettings), JSON.stringify(payload), 'utf8')
   }
+
+  /**
+   * 清理历史遗留的临时产物（24 小时前的预编译目录与 classpath 临时文件）。
+   * 老版本只创建不删除，升级后这些残留不会自己消失，这里在插件加载时顺手扫一次。
+   */
+  async function cleanupStaleTempArtifacts() {
+    try {
+      const root = tmpdir()
+      const entries = await readdir(root, { withFileTypes: true })
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000
+      for (const entry of entries) {
+        if (!/^dsh-f10-(?:javacheck-|single-cp-|main-cp-)/.test(entry.name)) continue
+        const full = win32.join(root, entry.name)
+        const info = await stat(full).catch(() => null)
+        if (!info || info.mtimeMs > cutoff) continue
+        await rm(full, { recursive: true, force: true }).catch(() => {})
+      }
+    } catch {
+      // 清理失败不影响插件运行
+    }
+  }
+  void cleanupStaleTempArtifacts()
+
+  /**
+   * 只读地取依赖 classpath：内存缓存（30 分钟）→ 磁盘缓存（12 小时 + pom 未改动）。
+   * 返回 null 表示必须重新跑一次 Maven。
+   */
+  async function readDepClasspathCached(project, toolchain) {
+    const now = Date.now()
+    const memory = depClasspathCache.get(project.directory)
+    if (memory?.deps && now - Number(memory.at) <= DEP_CLASSPATH_TTL_MS) return memory.deps
+    const disk = await readDepClasspathDiskCache(project.directory, toolchain.mavenSettings, now).catch(() => null)
+    if (disk?.deps) {
+      depClasspathCache.set(project.directory, disk)
+      return disk.deps
+    }
+    return null
+  }
+
+  /**
+   * 解析工程依赖 classpath（缓存优先，必要时起 Maven）。
+   * 每次重算都要起一个完整的 Maven JVM，所以单文件编译与调试 main 共用这一条路径。
+   */
+  async function resolveDepClasspath(project, toolchain) {
+    const cached = await readDepClasspathCached(project, toolchain)
+    if (cached) return cached
+    const now = Date.now()
+    const cpFile = win32.join(tmpdir(), `dsh-f10-single-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
+    try {
+      const cpHandle = await spawnTerminal({
+        argv: buildMavenArguments({
+          mavenBin: toolchain.mavenBin,
+          goals: ['-q', 'dependency:build-classpath'],
+          settings: toolchain.mavenSettings,
+          extraArgs: [
+            '-f', win32.join(project.directory, 'pom.xml'),
+            '-Dmdep.outputFile=' + cpFile,
+            '-Dmdep.pathSeparator=;',
+          ],
+        }),
+        cwd: project.directory,
+        env: buildMavenEnv({ javaHome: toolchain.javaHome, mavenBin: toolchain.mavenBin, jrebelJar: toolchain.jrebelJar, jrebel: false }),
+        rows: 40,
+        cols: 220,
+        terminalType: 'xterm-256color',
+        graceMs: stopGraceMs,
+      })
+      const cpOutcome = await cpHandle.done
+      if ((cpOutcome?.exitCode ?? 1) !== 0) {
+        throw new Error('解析依赖 classpath 失败（本地仓库可能缺少依赖 jar），请先执行一次模块同步')
+      }
+      const deps = (await readFile(cpFile, 'utf8')).replace(/\r?\n/g, '').trim()
+      depClasspathCache.set(project.directory, { deps, at: now })
+      await writeDepClasspathDiskCache(project.directory, deps, now, toolchain.mavenSettings).catch(() => {})
+      return deps
+    } finally {
+      await rm(cpFile, { force: true }).catch(() => {})
+    }
+  }
   // 单文件编译互斥：同一文件 javac 进行中时跳过重复请求，避免并发写同一 class
   const singleFileCompiling = new Set()
+  // 启动占位：启动链里第一个 await 之前就占位，防止连点/双窗口各起一份进程后互相覆盖 runs 表
+  const startingKeys = new Set()
   let closed = false
 
   function logTag(run) {
@@ -1150,7 +1246,28 @@ export function createRunner({
     return formatStatus(run, true, 'frontend')
   }
 
+  /**
+   * 启动入口（带并发占位）。
+   * 真正的「已有任务」检查在 startInner 内部、且位于若干 await 之后，
+   * 两个并发请求都能通过检查并各自 spawn 一份进程，后写入 runs 的会覆盖前者，
+   * 前一份进程因此失去句柄（stop/dispose 都停不掉）。这里在任何 await 之前先占位。
+   */
   async function start(project, opts = {}) {
+    if (closed) throw new Error('插件正在关闭')
+    const isFrontend = project?.framework === 'frontend'
+    const guardKey = isFrontend ? '' : String(project?.directory || '')
+    if (guardKey) {
+      if (startingKeys.has(guardKey)) throw new Error('该项目已有启动任务：正在启动中，请稍候')
+      startingKeys.add(guardKey)
+    }
+    try {
+      return await startInner(project, opts)
+    } finally {
+      if (guardKey) startingKeys.delete(guardKey)
+    }
+  }
+
+  async function startInner(project, opts = {}) {
     if (closed) throw new Error('插件正在关闭')
     const envSnap = await readEnvSnapshot()
     if (project?.framework === 'frontend') {
@@ -1497,7 +1614,20 @@ export function createRunner({
     return Boolean(info?.isDirectory())
   }
 
+  /** 调试 main 入口（带并发占位，理由同 start） */
   async function startMain(project, opts = {}) {
+    if (closed) throw new Error('插件正在关闭')
+    const guardKey = `main::${project?.directory || ''}::${String(opts?.mainClass || '').trim()}`
+    if (startingKeys.has(guardKey)) throw new Error('该 main 正在启动，请稍候')
+    startingKeys.add(guardKey)
+    try {
+      return await startMainInner(project, opts)
+    } finally {
+      startingKeys.delete(guardKey)
+    }
+  }
+
+  async function startMainInner(project, opts = {}) {
     if (closed) throw new Error('插件正在关闭')
     const envSnap = await readEnvSnapshot()
     const {
@@ -1689,7 +1819,6 @@ export function createRunner({
       if (!compiled || run.controller.signal.aborted) return null
     }
 
-    append(run, '[F9] 解析 war 依赖 classpath（dependency:build-classpath，不改打包产物）…', false)
     // 确保 rebel.xml 的 classpath 目录顺序为模块优先：war target/classes 里的同名残留旧类
     // 会抢占类加载（JRebel 按 rebel.xml 顺序解析），导致单文件热编译的新代码不生效
     try {
@@ -1697,48 +1826,61 @@ export function createRunner({
     } catch {
       // rebel.xml 补丁失败不阻塞启动（JRebel 仍可从 CLASSPATH 加载）
     }
-    const cpFile = win32.join(tmpdir(), `dsh-f10-main-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
-    const cpHandle = await spawnTerminal({
-      argv: buildMavenArguments({
-        mavenBin: toolchain.mavenBin,
-        goals: ['-q', 'dependency:build-classpath'],
-        settings: toolchain.mavenSettings,
-        extraArgs: [
-          '-f', win32.join(project.directory, 'pom.xml'),
-          '-Dmdep.outputFile=' + cpFile,
-          '-Dmdep.pathSeparator=;',
-        ],
-      }),
-      cwd: project.directory,
-      env: buildMavenEnv({ javaHome: toolchain.javaHome, mavenBin: toolchain.mavenBin, jrebelJar: toolchain.jrebelJar, jrebel: false }),
-      rows: 40,
-      cols: 220,
-      terminalType: 'xterm-256color',
-      graceMs: stopGraceMs,
-      signal: run.controller.signal,
-    })
-    run.preBuildHandle = cpHandle
-    let cpTail = ''
-    const cpFlush = () => {
-      if (cpTail) append(run, cpTail, false)
-      cpTail = ''
+    let deps = await readDepClasspathCached(project, toolchain)
+    if (deps) {
+      append(run, '[F9] 依赖 classpath 命中缓存，跳过 Maven 解析。', false)
+    } else {
+      append(run, '[F9] 解析 war 依赖 classpath（dependency:build-classpath，不改打包产物）…', false)
+      const cpFile = win32.join(tmpdir(), `dsh-f10-main-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
+      try {
+        const cpHandle = await spawnTerminal({
+          argv: buildMavenArguments({
+            mavenBin: toolchain.mavenBin,
+            goals: ['-q', 'dependency:build-classpath'],
+            settings: toolchain.mavenSettings,
+            extraArgs: [
+              '-f', win32.join(project.directory, 'pom.xml'),
+              '-Dmdep.outputFile=' + cpFile,
+              '-Dmdep.pathSeparator=;',
+            ],
+          }),
+          cwd: project.directory,
+          env: buildMavenEnv({ javaHome: toolchain.javaHome, mavenBin: toolchain.mavenBin, jrebelJar: toolchain.jrebelJar, jrebel: false }),
+          rows: 40,
+          cols: 220,
+          terminalType: 'xterm-256color',
+          graceMs: stopGraceMs,
+          signal: run.controller.signal,
+        })
+        run.preBuildHandle = cpHandle
+        let cpTail = ''
+        const cpFlush = () => {
+          if (cpTail) append(run, cpTail, false)
+          cpTail = ''
+        }
+        cpHandle.output.setEncoding('utf8')
+        cpHandle.output.on('data', chunk => {
+          const lines = (cpTail + chunk).split(/\r?\n/)
+          cpTail = lines.pop()
+          for (const line of lines) append(run, line, false)
+          if (cpTail.length > MAX_LINE_LENGTH) cpFlush()
+        })
+        cpHandle.output.once('end', cpFlush)
+        const cpOutcome = await cpHandle.done
+        cpFlush()
+        if (run.controller.signal.aborted) return null
+        if ((cpOutcome?.exitCode ?? 1) !== 0) {
+          throw new Error('解析 war 依赖 classpath 失败（本地仓库可能缺少依赖 jar）。可勾选「启动前同步模块」执行一次完整同步（install 到本地仓库）后重试。')
+        }
+        deps = (await readFile(cpFile, 'utf8')).replace(/\r?\n/g, '').trim()
+        const at = Date.now()
+        depClasspathCache.set(project.directory, { deps, at })
+        await writeDepClasspathDiskCache(project.directory, deps, at, toolchain.mavenSettings).catch(() => {})
+      } finally {
+        run.preBuildHandle = null
+        await rm(cpFile, { force: true }).catch(() => {})
+      }
     }
-    cpHandle.output.setEncoding('utf8')
-    cpHandle.output.on('data', chunk => {
-      const lines = (cpTail + chunk).split(/\r?\n/)
-      cpTail = lines.pop()
-      for (const line of lines) append(run, line, false)
-      if (cpTail.length > MAX_LINE_LENGTH) cpFlush()
-    })
-    cpHandle.output.once('end', cpFlush)
-    const cpOutcome = await cpHandle.done
-    cpFlush()
-    run.preBuildHandle = null
-    if (run.controller.signal.aborted) return null
-    if ((cpOutcome?.exitCode ?? 1) !== 0) {
-      throw new Error('解析 war 依赖 classpath 失败（本地仓库可能缺少依赖 jar）。可勾选「启动前同步模块」执行一次完整同步（install 到本地仓库）后重试。')
-    }
-    const deps = (await readFile(cpFile, 'utf8')).replace(/\r?\n/g, '').trim()
     // 类路径顺序：模块 target/classes 优先于 war 自身 target/classes——
     // war 的 target/classes 里可能残留同名旧类，模块类必须能覆盖它
     const classpath = [
@@ -2423,6 +2565,11 @@ export function createRunner({
       return await compileSingleFileInner(project, { moduleName, relativePath, check })
     } finally {
       singleFileCompiling.delete(compileKey)
+      // 预编译检查的产物只在本次检查中有意义：结束即删除临时目录（含 salvage 备份），
+      // 否则每个检查过的文件都会在 %TEMP% 留下一个目录
+      if (check) {
+        await rm(javaCheckDirOf(project.directory, moduleName, relativePath), { recursive: true, force: true }).catch(() => {})
+      }
     }
   }
 
@@ -2453,49 +2600,16 @@ export function createRunner({
     if (!sourceStat?.isFile()) throw new Error('源文件不存在：' + sourceFile)
     // check 模式（保存前/打开时的预编译检查）输出到临时目录，不污染 target/classes 也不触发 JRebel 重载
     const classesDir = check
-      ? win32.join(tmpdir(), `dsh-f10-javacheck-${createHash('sha1').update(`${project.directory}::${relativePath}`).digest('hex').slice(0, 12)}`)
+      ? javaCheckDirOf(project.directory, moduleName, relativePath)
       : win32.join(mod.directory, 'target', 'classes')
     await mkdir(classesDir, { recursive: true })
 
     // 第三方依赖 classpath：按 war 解析并缓存，避免每次保存都跑 maven。
     // 内存缓存之外再做磁盘缓存：dependency:build-classpath 会起一个完整的 Maven JVM（很吃 CPU），
     // 只靠内存缓存的话每次重启 DSH 或隔 30 分钟都会重跑一次。
-    const now = Date.now()
-    let cached = depClasspathCache.get(project.directory)
-    if (!cached || now - cached.at > DEP_CLASSPATH_TTL_MS) {
-      cached = await readDepClasspathDiskCache(project.directory, toolchain.mavenSettings, now)
-      if (cached) depClasspathCache.set(project.directory, cached)
-    }
-    let deps = cached?.deps || ''
-    if (!deps || now - cached.at > DEP_CLASSPATH_TTL_MS) {
-      const cpFile = win32.join(tmpdir(), `dsh-f10-single-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
-      const cpHandle = await spawnTerminal({
-        argv: buildMavenArguments({
-          mavenBin: toolchain.mavenBin,
-          goals: ['-q', 'dependency:build-classpath'],
-          settings: toolchain.mavenSettings,
-          extraArgs: [
-            '-f', win32.join(project.directory, 'pom.xml'),
-            '-Dmdep.outputFile=' + cpFile,
-            '-Dmdep.pathSeparator=;',
-          ],
-        }),
-        cwd: project.directory,
-        env: buildMavenEnv({ javaHome: toolchain.javaHome, mavenBin: toolchain.mavenBin, jrebelJar: toolchain.jrebelJar, jrebel: false }),
-        rows: 40,
-        cols: 220,
-        terminalType: 'xterm-256color',
-        graceMs: stopGraceMs,
-      })
-      const cpOutcome = await cpHandle.done
-      if ((cpOutcome?.exitCode ?? 1) !== 0) {
-        throw new Error('解析依赖 classpath 失败（本地仓库可能缺少依赖 jar），请先执行一次模块同步')
-      }
-      deps = (await readFile(cpFile, 'utf8')).replace(/\r?\n/g, '').trim()
-      depClasspathCache.set(project.directory, { deps, at: now })
-      await writeDepClasspathDiskCache(project.directory, deps, now, toolchain.mavenSettings).catch(() => {})
-      await rm(cpFile, { force: true }).catch(() => {})
-    }
+    // 第三方依赖 classpath：内存缓存 → 磁盘缓存（12h/pom 未改）→ Maven，
+    // 与调试 main 共用同一条解析路径，避免重复起 Maven JVM
+    const deps = await resolveDepClasspath(project, toolchain)
 
     const classpath = [
       win32.join(project.directory, 'target', 'classes'),
@@ -2664,7 +2778,11 @@ export function createRunner({
   async function stopKey(key, target = 'backend') {
     const run = runs.get(key)
     if (!run?.active) return formatStatus(run, true, target)
-    if (run.stop) return run.stop
+    if (run.stop) {
+      // 并发的第二个 stop：等前一个跑完再返回状态，避免拿到 undefined
+      await run.stop
+      return formatStatus(run, true, target)
+    }
     run.status = 'stopping'
     run.error = undefined
     run.controller.abort()
@@ -2680,7 +2798,13 @@ export function createRunner({
         const signalled = await within(run.handle.signalForeground('SIGINT').then(() => true, () => false), stopGraceMs)
         if (signalled && await within(run.completion.then(() => true), stopGraceMs)) return
         await run.handle.terminate()
-        await run.completion
+        // 不能无条件 await run.completion：进程不退出时整个停止请求会永久挂起（dispose 也会一起挂）
+        const finished = await within(run.completion.then(() => true, () => false), stopConfirmMs || Math.max(stopGraceMs * 4, 8000))
+        if (!finished) {
+          run.status = 'failed'
+          run.error = '停止超时：进程可能仍在运行，请检查是否有残留的 java/node 进程'
+          append(run, `${logTag(run)} ` + run.error)
+        }
       } catch (error) {
         run.status = 'failed'
         run.error = '停止失败：' + message(error)

@@ -456,3 +456,35 @@ test('listSourceTree skips empty modules for initialModule and groups packages l
   assert.equal(caseTree.moduleMissing, undefined)
   assert.equal(caseTree.fileCount, 0)
 })
+
+test('captureThreadDump awaits an async exec function instead of blocking the host', async t => {
+  const jdkDir = await mkdtemp(join(tmpdir(), 'dsh-jdk-agent-'))
+  t.after(() => rm(jdkDir, { recursive: true, force: true }))
+  await mkdir(join(jdkDir, 'bin'), { recursive: true })
+  await writeFile(join(jdkDir, 'bin', 'jstack.exe'), '')
+
+  const project = {
+    framework: 'f9',
+    directory: jdkDir,
+    maven: { toolchain: { javaHome: jdkDir } },
+  }
+
+  let awaited = false
+  const dump = await captureThreadDump(project, {
+    port: 8090,
+    // 返回 Promise：函数必须 await，否则这里拿到的就是 Promise 而不是 { stdout }
+    async execSyncFn(cmd) {
+      await new Promise(resolve => setImmediate(resolve))
+      if (/powershell/i.test(cmd)) return { status: 0, stdout: '12345\n', stderr: '' }
+      if (String(cmd).endsWith('jstack.exe')) {
+        awaited = true
+        return { status: 0, stdout: '"main" #1 prio=5 runnable\n   at com.demo.Main.main(Main.java:3)', stderr: '' }
+      }
+      return { status: 1, stdout: '', stderr: 'unexpected' }
+    },
+  })
+
+  assert.equal(awaited, true)
+  assert.equal(dump.pid, 12345)
+  assert.match(dump.output, /com\.demo\.Main\.main/)
+})
