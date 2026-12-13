@@ -498,6 +498,9 @@ export async function listFsDir(project, dirPath = '') {
 const FS_SEARCH_SKIP_DIRS = new Set(['.git', '.svn', '.idea', 'node_modules', 'target', '.settings', '.gradle'])
 const FS_SEARCH_MAX_DEPTH = 12
 const FS_SEARCH_MAX_RESULTS = 300
+// 单次搜索最多访问的条目数：webapp/knowledge 这类 Junction 指到标准版工程时，
+// 不设上限会把整棵树（含重复子树）都遍历一遍
+const FS_SEARCH_MAX_NODES = 20000
 
 /**
  * 目录树全文搜索：不依赖前端已展开的层级，直接遍历工程范围内的文件系统，
@@ -513,13 +516,23 @@ export async function searchFsEntries(project, query, limit = FS_SEARCH_MAX_RESU
   const roots = await collectFsRoots(project)
   const entries = []
   let truncated = false
+  const visitedDirs = new Set()
+  let visitedCount = 0
 
   async function walk(dir, depth, root) {
     if (truncated || depth > FS_SEARCH_MAX_DEPTH) return
+    // Junction / 符号链接会让同一棵子树被重复遍历：按 realpath 去重，并限制总访问条目数
+    const realDir = await realpath(dir).catch(() => dir)
+    if (visitedDirs.has(realDir)) return
+    visitedDirs.add(realDir)
     const list = await readdir(dir, { withFileTypes: true }).catch(() => null)
     if (!list) return
     for (const entry of list) {
       if (truncated) return
+      if (++visitedCount > FS_SEARCH_MAX_NODES) {
+        truncated = true
+        return
+      }
       if (FS_SKIP_NAMES.has(entry.name)) continue
       const childPath = join(dir, entry.name)
       let isDir = entry.isDirectory()

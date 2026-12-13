@@ -1,4 +1,4 @@
-import { access, readdir, readFile, realpath } from 'node:fs/promises'
+import { access, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path'
 import { parseProperties, readViteBackendUrl, summarizeJdbcUrl } from './config.js'
 import {
@@ -26,6 +26,99 @@ function textFile(path) {
     if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return ''
     throw error
   })
+}
+
+// —— 目录级检查缓存 ——
+// 工作区扫描会遍历上千个目录，并对每个目录读 pom.xml、做多次 access 探测；
+// 缓存键 = 目录 mtime + pom.xml 的 mtime/size。目录里增删文件会改 mtime、pom 改动会让键失效，
+// 所以命中缓存时结论与重新检查一致，但省掉了读盘（对 26GB / 50 万文件的工作区效果明显）。
+const INSPECT_CACHE_MAX = 5000
+const dirProbeCache = new Map()
+const pomTextCache = new Map()
+const inspectProjectCache = new Map()
+const scanTopologyCache = new Map()
+const SCAN_TOPOLOGY_TTL_MS = 60_000
+
+/**
+ * 带短 TTL 的 Maven 拓扑扫描：启动 / 停止 / 保存配置都会调用 inspectProject，
+ * 每次重新遍历整个工作区（上千次 realpath + readdir）没有必要，命中缓存直接复用。
+ */
+async function scanWorkspaceForMavenCached(root, envContext) {
+  const now = Date.now()
+  const hit = scanTopologyCache.get(root)
+  if (hit && now - hit.at < SCAN_TOPOLOGY_TTL_MS) return hit.value
+  const value = await scanWorkspaceForMaven(root, envContext)
+  scanTopologyCache.set(root, { at: now, value })
+  return value
+}
+
+async function pathStamp(path) {
+  const info = await stat(path).catch(() => null)
+  return info ? `${Math.round(info.mtimeMs)}:${info.size}` : ''
+}
+
+// 工程探测实际读取的少量关键文件：把它们的大小/mtime 纳入指纹，
+// 这样「改端口/改 pom」即使不动目录 mtime 也会让缓存失效
+const STAMP_FILES = [
+  'pom.xml',
+  'build.gradle.kts',
+  'settings.gradle.kts',
+  join('src', 'main', 'resources', 'application.properties'),
+  join('src', 'main', 'resources', 'jdbc.properties'),
+  'package.json',
+  'vite.config.js',
+  'vite.config.ts',
+]
+
+/** 目录指纹：目录自身 mtime + 关键配置文件的 mtime/size（任一变化都视为需要重新检查） */
+async function dirStampOf(dir) {
+  const dirStamp = await pathStamp(dir)
+  // 目录不存在（测试桩或已删除）时不做缓存，避免把「不存在的目录」的结论缓存下来
+  if (!dirStamp) return ''
+  const fileStamps = await Promise.all(STAMP_FILES.map(rel => pathStamp(join(dir, rel))))
+  return `${dirStamp}|${fileStamps.join(',')}`
+}
+
+/**
+ * 前端工程指纹：在目录指纹之外补上 node_modules / node_modules/.bin 的指纹。
+ * 安装/删除依赖只会改这些子目录的 mtime，不会改工程目录本身，否则「依赖已安装」会一直缓存成旧值。
+ */
+async function frontendStampOf(dir) {
+  const base = await dirStampOf(dir)
+  if (!base) return ''
+  const [modules, bin] = await Promise.all([
+    pathStamp(join(dir, 'node_modules')),
+    pathStamp(join(dir, 'node_modules', '.bin')),
+  ])
+  return `${base}|${modules}|${bin}`
+}
+
+function trimInspectCache(map) {
+  if (map.size > INSPECT_CACHE_MAX) map.clear()
+}
+
+/** 带缓存的目录探测：指纹一致时直接复用上次结论（连 null 也缓存） */
+async function cachedDirProbe(kind, dir, stamp, factory) {
+  if (!stamp) return factory()
+  const key = `${kind}:${dir}`
+  const hit = dirProbeCache.get(key)
+  if (hit && hit.stamp === stamp) return hit.value
+  const value = await factory()
+  trimInspectCache(dirProbeCache)
+  dirProbeCache.set(key, { stamp, value })
+  return value
+}
+
+/** 带缓存的 pom.xml 读取：内容没变时不重复读盘 */
+async function cachedPomText(pomPath) {
+  const stamp = await pathStamp(pomPath)
+  if (!stamp) return ''
+  const hit = pomTextCache.get(pomPath)
+  if (hit && hit.stamp === stamp) return hit.text
+  const text = await textFile(pomPath)
+  trimInspectCache(pomTextCache)
+  pomTextCache.set(pomPath, { stamp, text })
+  return text
 }
 
 async function pathExists(targetPath) {
@@ -980,6 +1073,9 @@ async function scanWorkspaceForMaven(root, envContext = null) {
     if (!entry.isDirectory() || entry.name.startsWith('.') || SKIP_SCAN_DIRS.has(entry.name)) continue
     queue.push({ candidate: join(root, entry.name), depth: 1 })
   }
+  // 工作区根上的 node_modules 也参与工程探测（前端依赖是否已安装、vite 是否可用），
+  // 但它不属于任何工程目录的 mtime，必须单独纳入缓存指纹，否则装完依赖仍会读到旧结论
+  const rootModulesStamp = `${await pathStamp(join(root, 'node_modules'))}|${await pathStamp(join(root, 'node_modules', '.bin'))}`
 
   let visitedCount = 0
   async function processTask({ candidate, depth }) {
@@ -995,13 +1091,16 @@ async function scanWorkspaceForMaven(root, envContext = null) {
     visited.add(dir)
     visitedCount++
 
-    const f10 = await inspectF10Project(dir, { workspaceRoot: root, envContext })
+    // 目录指纹 + 缓存：目录/pom/node_modules 没变就不再读盘重新检查
+    // （f10 探测也会附带 frontend 元数据，所以统一用带 node_modules 的指纹）
+    const stamp = `${await frontendStampOf(dir)}|${rootModulesStamp}`
+    const f10 = await cachedDirProbe(`f10:${root}`, dir, stamp, () => inspectF10Project(dir, { workspaceRoot: root, envContext }))
     if (f10) {
       projects.push(f10)
       return
     }
 
-    const pomText = await textFile(join(dir, 'pom.xml'))
+    const pomText = await cachedPomText(join(dir, 'pom.xml'))
     if (pomText) {
       const pom = parsePomMetadata(pomText)
       if (pom) {
@@ -1041,7 +1140,7 @@ async function scanWorkspaceForMaven(root, envContext = null) {
       }
     }
 
-    const fe = await inspectFrontendProject(dir, { workspaceRoot: root, envContext })
+    const fe = await cachedDirProbe(`fe:${root}`, dir, stamp, () => inspectFrontendProject(dir, { workspaceRoot: root, envContext }))
     if (fe) {
       frontendCandidates.push(fe)
       return
@@ -1216,6 +1315,19 @@ function attachMavenTopology(f9Projects, { byCoord, aggregators }) {
 }
 
 export async function inspectProject(directory, options = {}) {
+  // 每个启动/停止/存配置请求都会调用：按目录指纹缓存，目录与 pom 没变时直接复用上次结论
+  const cacheKey = `${options.workspaceRoot || ''}|${directory}`
+  const stamp = await frontendStampOf(directory)
+  if (!stamp) return inspectProjectInner(directory, options)
+  const hit = inspectProjectCache.get(cacheKey)
+  if (hit && hit.stamp === stamp) return hit.value
+  const value = await inspectProjectInner(directory, options)
+  trimInspectCache(inspectProjectCache)
+  inspectProjectCache.set(cacheKey, { stamp, value })
+  return value
+}
+
+async function inspectProjectInner(directory, options = {}) {
   const envContext = options.envContext?.effective
     ? options.envContext
     : await inspectEffectiveEnvironment(options.settings || {})
@@ -1226,7 +1338,7 @@ export async function inspectProject(directory, options = {}) {
   if (f9) {
     const scopeRoot = options.workspaceRoot || dirname(directory)
     if (scopeRoot && scopeRoot !== directory) {
-      const index = await scanWorkspaceForMaven(scopeRoot, envContext).catch(() => null)
+      const index = await scanWorkspaceForMavenCached(scopeRoot, envContext).catch(() => null)
       if (index) attachMavenTopology([f9], index)
     }
     return f9

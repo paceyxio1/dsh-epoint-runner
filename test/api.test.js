@@ -736,6 +736,26 @@ test('update-package is a folder-level action that must not require body.project
   assert.equal(unmatchedBody.error, '没有可打包的模块工程')
 })
 
+test('update-package refuses directories outside the registered folders', async t => {
+  // 安全兜底：请求体里的任意绝对路径不能被当成工程执行 mvn 构建
+  const { dispatch, project } = await setup(t)
+  const postAction = dispatch('/api/f10-runner/action', 'POST')
+  const call = body => postAction(new Request('http://localhost/api/f10-runner/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+    body: JSON.stringify(body),
+  }))
+  const outside = join(project, '..')
+  const res = await call({
+    action: 'update-package',
+    workspace: 'workspace-id',
+    folderPath: project,
+    items: [{ directory: outside, name: 'outside', modules: [{ name: 'm1', packaging: 'jar' }] }],
+  })
+  assert.equal(res.status, 400)
+  assert.equal((await res.json()).error, '没有可打包的模块工程')
+})
+
 test('update-package runs as a background job that package-status can follow', async t => {
   // 打包改成后台任务：请求立即返回 jobId，前端轮询进度；
   // 这样切换 Chat / 关闭弹窗都不会中断构建（之前是同步请求，切换会话即断开）
@@ -833,4 +853,17 @@ test('/state exposes the server plugin version for the sidebar badge', async t =
   const state = dispatch('/api/f10-runner/state', 'GET')
   const body = await (await state(new Request('http://localhost/api/f10-runner/state'))).json()
   assert.match(body.version, /^\d+\.\d+\.\d+$/)
+})
+
+test('/state carries a stable content revision so the poller can skip unchanged renders', async t => {
+  const { dispatch } = await setup(t)
+  const state = dispatch('/api/f10-runner/state', 'GET')
+  const first = await (await state(new Request('http://localhost/api/f10-runner/state'))).json()
+  const second = await (await state(new Request('http://localhost/api/f10-runner/state'))).json()
+  assert.match(String(first.rev), /^[0-9a-f]{12}$/)
+  // 没有任何变化时指纹必须一致：前端据此跳过 setData，避免整面板每 1.1 秒重渲染
+  assert.equal(first.rev, second.rev)
+  // 选中的工程变了，指纹要跟着变
+  const other = await (await state(new Request('http://localhost/api/f10-runner/state?project=C%3A%5Cnone'))).json()
+  assert.equal(other.selected, first.selected)
 })

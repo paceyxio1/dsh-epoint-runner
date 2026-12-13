@@ -1,8 +1,9 @@
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import {
   getConfigFilesForFramework,
   readConfigFile,
@@ -34,7 +35,9 @@ export const name = '@local/dsh-f10-runner'
 export const inject = ['connection', 'sessions', 'subprocess', 'workspaceRegistry']
 
 const API = '/api/f10-runner'
-const CACHE_TTL_MS = 30_000
+// 工程扫描缓存：前端轮询时不再每 30 秒递归重扫整个工作区（逐目录 realpath + 读 pom.xml）。
+// 显式「刷新」按钮和保存类操作会强制失效，所以这里的 TTL 只是兜底。
+const CACHE_TTL_MS = 60_000
 // 服务端插件版本：随 /state 下发，客户端面板侧栏显示，便于确认运行中的 server 代码版本
 const PLUGIN_VERSION = createRequire(import.meta.url)('./package.json').version
 
@@ -44,6 +47,15 @@ function json(body, status = 200) {
 
 function normDirKey(dirPath) {
   return String(dirPath || '').trim().replace(/[\\/]+$/, '').toLowerCase()
+}
+
+/**
+ * 分组用的 scopeRoot：统一成 realpath 长路径。
+ * 扫描结果里的工程目录是 realpath 后的长路径，若工作区/自定义目录传入的是 8.3 短路径
+ * （例如 Windows 的 `C:\Users\ADMINI~1\...`），relative() 会失败导致容器分组判定为 false。
+ */
+async function scopeRootOf(dirPath) {
+  return realpath(dirPath).catch(() => dirPath)
 }
 
 function uniquePaths(list) {
@@ -207,10 +219,12 @@ export function apply(ctx, options = {}) {
     }
   }
 
-  async function getWorkspaceProjects(cwd, forceRefresh = false) {
+  async function getWorkspaceProjects(cwd, forceRefresh = false, ttlMs = CACHE_TTL_MS) {
     const now = Date.now()
     const cached = projectCache.get(cwd)
-    if (!forceRefresh && cached && now - cached.scannedAt < CACHE_TTL_MS) {
+    // ttlMs = 0 表示「仅手动刷新」：一直用缓存，直到用户点刷新或保存类操作让它失效
+    const expired = ttlMs > 0 && cached && now - cached.scannedAt >= ttlMs
+    if (!forceRefresh && cached && !expired) {
       return cached.projects
     }
     let inflight = inflightScans.get(cwd)
@@ -358,7 +372,7 @@ export function apply(ctx, options = {}) {
     return { projects: visibleProjects, folders, hiddenFolders, hiddenApps }
   }
 
-  async function resolveScopedProjects(session, workspace, forceRefresh = false) {
+  async function resolveScopedProjects(session, workspace, forceRefresh = false, ttlMs = CACHE_TTL_MS) {
     if (typeof session === 'string' && session) {
       // 会话刚创建/首次挂载面板时 header 可能尚未注册：短暂等待重试，避免首屏误报"无工作目录"
       let cwd = ctx.sessions.get(session)?.header?.cwd
@@ -388,10 +402,10 @@ export function apply(ctx, options = {}) {
     if (typeof workspace === 'string' && workspace) {
       const target = ctx.workspaceRegistry.get(workspace)
       if (!target?.path) return { error: '工作区没有本地目录', status: 404 }
-      const rawProjects = await getWorkspaceProjects(target.path, forceRefresh)
+      const rawProjects = await getWorkspaceProjects(target.path, forceRefresh, ttlMs)
       const annotated = annotateGroupMetadata(
         rawProjects.map(item => ({ ...item, workspaceId: target.id, workspaceTitle: target.title })),
-        target.path,
+        await scopeRootOf(target.path),
         target.title,
         'scanned',
       )
@@ -401,20 +415,20 @@ export function apply(ctx, options = {}) {
 
     const wsGroups = await Promise.all(workspaces.map(async item => {
       if (!item.path) return []
-      const list = await getWorkspaceProjects(item.path, forceRefresh).catch(() => [])
+      const list = await getWorkspaceProjects(item.path, forceRefresh, ttlMs).catch(() => [])
       return annotateGroupMetadata(
         list.map(project => ({ ...project, workspaceId: item.id, workspaceTitle: item.title })),
-        item.path,
+        await scopeRootOf(item.path),
         item.title,
         'scanned',
       )
     }))
 
     const customGroups = await Promise.all(store.customFolders.map(async dir => {
-      const list = await getWorkspaceProjects(dir, forceRefresh).catch(() => [])
+      const list = await getWorkspaceProjects(dir, forceRefresh, ttlMs).catch(() => [])
       return annotateGroupMetadata(
         list.map(project => ({ ...project, workspaceId: '', workspaceTitle: basename(dir) })),
-        dir,
+        await scopeRootOf(dir),
         basename(dir),
         'custom',
       )
@@ -535,6 +549,43 @@ export function apply(ctx, options = {}) {
     return job
   }
 
+  /**
+   * /state 的内容指纹：前端轮询时用它判断「这次和上次是否真的不一样」。
+   * 没有它的话每次轮询都会 setData 新对象，导致整个面板（工程树/日志/编辑器）每 1.1 秒全量重渲染。
+   * 运行日志体积很大，只保留 run.rev（追加日志/记录事件时自增），不参与指纹计算。
+   * @param payload - 即将返回的 /state 响应体
+   * @returns 12 位内容指纹
+   */
+  function stateRevision(payload) {
+    const slimRuntime = runtime => {
+      if (!runtime) return ''
+      const { logs, ...rest } = runtime
+      return JSON.stringify(rest)
+    }
+    const parts = [
+      payload.version || '',
+      payload.selected || '',
+      (payload.projects || []).map(item => [
+        item.directory,
+        item.framework || '',
+        item.port ?? '',
+        item.url || '',
+        item.mainClass || '',
+        slimRuntime(item.runtime),
+        slimRuntime(item.frontendRuntime),
+      ].join('|')).join(';'),
+      (payload.mainRuns || []).map(item => `${item.mainClass || ''}:${item.status}:${item.active ? 1 : 0}:${item.rev || 0}`).join(','),
+      slimRuntime(payload.frontendRuntime),
+      payload.debugSummary?.state || '',
+      String((payload.activeRuns || []).length),
+      String(payload.envSummary?.relevantMissingCount ?? ''),
+      String((payload.folders || []).length),
+      String((payload.hiddenFolders || []).length),
+      String((payload.hiddenApps || []).length),
+    ]
+    return createHash('sha1').update(parts.join('~')).digest('hex').slice(0, 12)
+  }
+
   async function findProjectInScope(session, workspace, projectDir) {
     const scope = await resolveScopedProjects(session, workspace, false)
     if (scope.error) return { error: scope.error, status: scope.status }
@@ -554,7 +605,13 @@ export function apply(ctx, options = {}) {
         try {
           return await fetch(request)
         } catch (error) {
-          return json({ error: error.message }, 400)
+          const message = error?.message || String(error) || '未知错误'
+          // 业务校验错误回 400（原因可回显）；底层系统异常（ENOENT/权限/超时/spawn 失败等）
+          // 回 500，前端据此区分「我传错了」和「插件内部出错了」
+          const explicitStatus = Number.isInteger(error?.status) ? error.status : 0
+          const systemError = /ENOENT|EPERM|EACCES|EISDIR|ENOTDIR|EBUSY|ECONN|ETIMEDOUT|EPIPE|spawn|Cannot read|is not a function|undefined|null/i.test(message)
+          const status = explicitStatus || (systemError ? 500 : 400)
+          return json({ error: message }, status)
         }
       },
     }))
@@ -593,9 +650,14 @@ export function apply(ctx, options = {}) {
     const session = query.get('session')
     const workspace = query.get('workspace')
     const forceRefresh = query.get('refresh') === '1'
+    // 自动扫描间隔由前端传入（毫秒，0 = 仅手动刷新）：面板不被使用时不白白扫盘
+    const scanParam = Number(query.get('scan'))
+    const scanTtl = Number.isFinite(scanParam) && scanParam >= 0
+      ? Math.min(scanParam, 30 * 60 * 1000)
+      : CACHE_TTL_MS
 
     const [scope, envContext] = await Promise.all([
-      resolveScopedProjects(session, workspace, forceRefresh),
+      resolveScopedProjects(session, workspace, forceRefresh, scanTtl),
       settingsStore.inspect({ forceRefresh }),
     ])
     if (scope.error) return json({ error: scope.error }, scope.status)
@@ -603,7 +665,7 @@ export function apply(ctx, options = {}) {
     const requested = query.get('project')
     const selected = scope.projects.find(project => project.directory === requested) ?? scope.projects[0]
     const selectedIsFe = selected?.framework === 'frontend'
-    return json({
+    const payload = {
       version: PLUGIN_VERSION,
       workspaces: scope.workspaces,
       folders: scope.folders,
@@ -629,7 +691,8 @@ export function apply(ctx, options = {}) {
         f9: getConfigFilesForFramework('f9'),
         frontend: getConfigFilesForFramework('frontend'),
       },
-    })
+    }
+    return json({ ...payload, rev: stateRevision(payload) })
   })
 
   route('/action', 'POST', async request => {
@@ -686,27 +749,37 @@ export function apply(ctx, options = {}) {
       if (!items.length) return json({ error: '请勾选要打包的模块工程' }, 400)
       const folderPath = typeof body.folderPath === 'string' && body.folderPath.trim() ? body.folderPath.trim() : ''
       const resolvedItems = []
+      const packageScope = await resolveScopedProjects(body?.session, body?.workspace, false).catch(() => null)
+      const allowedRoots = packageScope && !packageScope.error
+        ? [...(packageScope.folders || []).map(f => f.path), ...(packageScope.projects || []).map(p => p.directory)].filter(Boolean)
+        : []
       for (const item of items) {
         const hasModules = Array.isArray(item.modules) && item.modules.length > 0
         const hasConfigs = Array.isArray(item.configs) && item.configs.length > 0
         if (!hasModules && !hasConfigs) continue
         const found = await findProjectInScope(body?.session, body?.workspace, item.directory)
         let project = found.project
-        if (!project && item.name) {
+        if (!project && item.name && packageScope && !packageScope.error) {
           // directory 缺失或未登记时，按工程名称在工作区内兜底匹配
-          const scope = await resolveScopedProjects(body?.session, body?.workspace, false)
-          if (!scope.error) {
-            const nameKey = String(item.name).trim().toLowerCase()
-            project = scope.projects.find(p => String(p.name || '').trim().toLowerCase() === nameKey) || null
-          }
+          const nameKey = String(item.name).trim().toLowerCase()
+          project = packageScope.projects.find(p => String(p.name || '').trim().toLowerCase() === nameKey) || null
         }
         if (!project) {
-          // 工作区/会话扫描可能不含手动添加的工程：直接使用列表传入的工程信息兜底
-          if (!item.directory) continue
+          // 兜底只能落在「已登记的文件夹 / 已扫描到的工程」之内：
+          // 否则请求体里的任意绝对路径都会被执行 mvn 构建（还能顺带写 target/）
+          const candidateDir = typeof item.directory === 'string' ? item.directory.trim() : ''
+          if (!candidateDir || !isAbsolute(candidateDir)) continue
+          const insideRoot = allowedRoots.some(root => {
+            const rel = relative(root, candidateDir)
+            return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel)
+          })
+          if (!insideRoot) continue
+          const dirInfo = await stat(candidateDir).catch(() => null)
+          if (!dirInfo?.isDirectory()) continue
           project = {
             framework: 'f9',
-            directory: item.directory,
-            name: item.name || basename(item.directory),
+            directory: candidateDir,
+            name: item.name || basename(candidateDir),
             maven: {},
           }
         }

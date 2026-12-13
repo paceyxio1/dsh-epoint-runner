@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -289,8 +289,11 @@ test('discovers cross-directory F9 dependencies including BOM parent pom', async
 })
 
 test('discovers generic Vite/Vue frontends with pm detection and respects container vs project grouping', async t => {
-  const container = await mkdtemp(join(tmpdir(), 'dsh-container-'))
-  t.after(() => rm(container, { recursive: true, force: true }))
+  // Windows 上 mkdtemp 可能返回 8.3 短路径，而扫描结果里的工程目录是 realpath 后的长路径，
+  // 用短路径做 scopeRoot 会让 relative() 失败、容器分组判定成 false。这里统一成长路径。
+  const containerShort = await mkdtemp(join(tmpdir(), 'dsh-container-'))
+  t.after(() => rm(containerShort, { recursive: true, force: true }))
+  const container = await realpath(containerShort)
 
   // 容器根目录下的 1 个直接 WAR + 2 个多级项目 + 1 个无关独立前端
   const rootWar = join(container, 'root-war')
@@ -506,4 +509,29 @@ test('deploy-mode F9 reads the HTTP port from the configured container server.xm
   assert.equal(p.runMode, 'deploy')
   assert.equal(p.port, 9090)
   assert.equal(p.maven.tomcatPortSource, 'container')
+})
+
+test('inspectProject re-reads a changed application.properties despite the directory cache', async t => {
+  const { root } = await fixture(t)
+  const props = join(root, 'src', 'main', 'resources', 'application.properties')
+  await writeFile(props, 'server.port=8380\nserver.servlet.context-path=/epoint-web\n')
+  assert.equal((await inspectProject(root)).port, 8380)
+  // 只改文件内容、不动目录：缓存指纹必须包含关键配置文件的 mtime/size 才能检测到
+  await writeFile(props, 'server.port=8390\nserver.servlet.context-path=/epoint-web\n# changed\n')
+  assert.equal((await inspectProject(root)).port, 8390)
+})
+
+test('workspace scan still finds a project added after a previous scan', async t => {
+  const { workspace } = await fixture(t)
+  const first = await discoverProjects(workspace)
+  assert.ok(first.length >= 1)
+  const extra = join(workspace, 'second-app')
+  await mkdir(join(extra, 'gradle', 'package-profiles'), { recursive: true })
+  await mkdir(join(extra, 'src', 'main', 'resources'), { recursive: true })
+  await writeFile(join(extra, 'build.gradle.kts'), 'epointWebPackaging {\n  packageProfile.set("local-dev")\n}\n')
+  await writeFile(join(extra, 'settings.gradle.kts'), 'rootProject.name = "second-app"')
+  await writeFile(join(extra, 'gradle', 'package-profiles', 'local-dev.gradle.kts'), '')
+  const second = await discoverProjects(workspace)
+  const realExtra = await realpath(extra)
+  assert.ok(second.some(item => item.directory === realExtra), '新增工程目录应被扫描到')
 })

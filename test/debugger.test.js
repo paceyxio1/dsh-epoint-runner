@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -17,6 +17,7 @@ import {
   parseLocalsOutput,
   parseWhereOutput,
   readSourceFile,
+  searchFsEntries,
 } from '../debugger.js'
 
 const tick = (ms = 20) => new Promise(resolve => setTimeout(resolve, ms))
@@ -487,4 +488,24 @@ test('captureThreadDump awaits an async exec function instead of blocking the ho
   assert.equal(awaited, true)
   assert.equal(dump.pid, 12345)
   assert.match(dump.output, /com\.demo\.Main\.main/)
+})
+
+test('directory search does not walk the same junction twice', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-f10-loop-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const javaRoot = join(dir, 'src', 'main', 'java')
+  await mkdir(join(javaRoot, 'pkg'), { recursive: true })
+  await writeFile(join(javaRoot, 'pkg', 'Demo.java'), 'class Demo {}\n')
+  // 指回上级目录的 junction：没有 realpath 去重时会被反复遍历到深度上限
+  try {
+    await symlink(javaRoot, join(javaRoot, 'pkg', 'loop'), 'junction')
+  } catch {
+    t.skip('当前环境无法创建 junction')
+    return
+  }
+  const project = { framework: 'f9', directory: dir, name: 'demo', maven: { relatedModules: [] } }
+  const res = await searchFsEntries(project, 'demo')
+  assert.ok(res.entries.some(item => item.path.endsWith('Demo.java')))
+  // 已经访问过的目录（junction 目标）不再重复进入
+  assert.ok(!res.entries.some(item => /[\\/]loop[\\/]/i.test(item.path)), JSON.stringify(res.entries.map(e => e.path)))
 })

@@ -586,7 +586,22 @@ window.__ModuleLoader__.load({
       return out
     }
 
+    // 行高亮结果缓存：同一「行文本 + 搜索词」直接复用已算好的节点，
+    // 滚动、编辑、调试轮询时不再对整篇源码逐行重跑分词正则
+    const JAVA_LINE_CACHE = new Map()
+    const JAVA_LINE_CACHE_MAX = 8000
+
     function renderJavaLine(lineText, findNeedle = '') {
+      const key = findNeedle ? `${findNeedle}\u0000${lineText}` : lineText
+      const hit = JAVA_LINE_CACHE.get(key)
+      if (hit !== undefined) return hit
+      const value = renderJavaLineUncached(lineText, findNeedle)
+      if (JAVA_LINE_CACHE.size >= JAVA_LINE_CACHE_MAX) JAVA_LINE_CACHE.clear()
+      JAVA_LINE_CACHE.set(key, value)
+      return value
+    }
+
+    function renderJavaLineUncached(lineText, findNeedle = '') {
       if (!lineText) return ' '
       const trimmed = lineText.trimStart()
       if (trimmed.startsWith('*') || trimmed.startsWith('/*') || trimmed.startsWith('//')) {
@@ -719,6 +734,10 @@ window.__ModuleLoader__.load({
       const [search, setSearch] = useState('')
       const [errorsOnly, setErrorsOnly] = useState(Boolean(savedUi.errorsOnly))
       const [follow, setFollow] = useState(savedUi.follow === undefined ? true : Boolean(savedUi.follow))
+      // 工作区自动扫描间隔（毫秒，0 = 仅手动）：默认 5 分钟，扫描会遍历大量目录，间隔太长则新工程要手动刷新
+      const [scanInterval, setScanInterval] = useState(Number.isFinite(Number(savedUi.scanInterval)) && Number(savedUi.scanInterval) >= 0
+        ? Number(savedUi.scanInterval)
+        : 300000)
 
       const [configProject, setConfigProject] = useState('')
       const [configData, setConfigData] = useState(null)
@@ -799,6 +818,18 @@ window.__ModuleLoader__.load({
       const [autoJavaCheck, setAutoJavaCheck] = useState(true)
       // 最近一次预编译检查结果（供 effect 判断「同一文件的结果还新鲜，无需重跑 javac」）
       const javaCheckRef = useRef(null)
+      // 编辑区滚动用 requestAnimationFrame 合并：原来每个原生 scroll 事件都 setState 两次，
+      // 导致整篇源码（含行号栏）每帧重渲染一次
+      const srcScrollRafRef = useRef(0)
+      const srcScrollPendingRef = useRef(null)
+      // 日志行元素缓存：内容未变化的行直接复用同一 vnode，避免每次渲染重建上千个节点
+      const logRowCacheRef = useRef(new Map())
+      // 打开文件/搜索的请求令牌：丢弃先发后到的旧响应，避免覆盖用户当前查看的内容
+      const openReqTokenRef = useRef(0)
+      const fsSearchTokenRef = useRef(0)
+      const configReqTokenRef = useRef(0)
+      // 目录树当前对应的工程：同一工程再次进入调试页时保留展开状态，不再整树重扫
+      const fsTreeProjectRef = useRef('')
       const fsActiveRef = useRef(null)
       const fsMenuRef = useRef(null)
       // 手动「定位当前文件」触发器：值变化时让 reveal 滚动 effect 重新执行
@@ -982,34 +1013,59 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         let timer
         const controller = new AbortController()
+        // 服务端内容指纹：和上次一样就跳过 setData，避免整个面板每 1.1 秒全量重渲染
+        let lastRev = ''
+        let failCount = 0
+        const pageHidden = () => typeof document !== 'undefined' && document.hidden
         async function getState() {
           const force = forceRefreshRef.current
           forceRefreshRef.current = false
           try {
             const query = new URLSearchParams({ session: sessionId, workspace, project: selected })
+            // 自动扫描间隔交给服务端做缓存 TTL：0 表示仅手动刷新
+            query.set('scan', String(scanInterval))
             if (force) query.set('refresh', '1')
             const view = await json('/state?' + query, { signal: controller.signal })
             if (!controller.signal.aborted) {
-              setData({ ...view, loadedWorkspace: workspace })
+              const rev = String(view?.rev || '')
+              if (force || !rev || rev !== lastRev) {
+                lastRev = rev
+                setData({ ...view, loadedWorkspace: workspace })
+              }
               stateFailRef.current = 0
+              failCount = 0
               setConnectionError('')
             }
           } catch (error) {
             // 首次挂载时会话可能尚未就绪，前几次失败保持「正在扫描」提示，连续多次失败才报错
             if (!controller.signal.aborted) {
               stateFailRef.current += 1
+              failCount += 1
               if (stateFailRef.current >= 4) setConnectionError(error.message)
             }
           } finally {
-            if (!controller.signal.aborted) timer = setTimeout(getState, 1100)
+            if (!controller.signal.aborted) {
+              // 切到后台时放缓轮询，失败时指数退避，避免持续空转
+              const base = pageHidden() ? 5000 : 1100
+              const delay = failCount ? Math.min(base * (2 ** Math.min(failCount, 4)), 20000) : base
+              timer = setTimeout(getState, delay)
+            }
           }
         }
+        const onVisibility = () => {
+          if (pageHidden()) return
+          // 从后台切回来立刻强制刷新一次，补齐暂停期间的变更
+          forceRefreshRef.current = true
+          setRefreshNonce(value => value + 1)
+        }
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
         void getState()
         return () => {
           controller.abort()
           clearTimeout(timer)
+          if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
         }
-      }, [sessionId, workspace, selected, refreshNonce])
+      }, [sessionId, workspace, selected, refreshNonce, scanInterval])
 
       const envSummary = data?.envSummary || null
       const globalDefaultDebugPort = envSummary?.defaultDebugPort || 5005
@@ -1019,6 +1075,9 @@ window.__ModuleLoader__.load({
       const hiddenApps = data?.hiddenApps || []
       const hiddenTotal = hiddenFolders.length + hiddenApps.length
       const activeRuns = data?.activeRuns || []
+      // 渲染期只读一次 localStorage：原来每个工程行 / 总览卡片都各自 JSON.parse 一遍完整偏好，
+      // 工程多时一帧内会解析几十次
+      const prefsSnapshot = readPrefs()
 
       const projectByDir = useMemo(() => {
         const map = new Map()
@@ -1104,11 +1163,12 @@ window.__ModuleLoader__.load({
       }, [effectiveViewMode, projects, selected, projectByDir, activeFolderObj])
 
       // main 调试进程列表（每个主类独立一个进程，可同时运行）
-      const mainRunList = project
+      // 用 memo 固定引用：日志拼接/过滤都依赖它，否则每次渲染都会重算一遍日志数组
+      const mainRunList = useMemo(() => (project
         ? ((project.directory === data?.selected
           ? (data?.mainRuns || [])
           : (data?.projects?.find(item => item.directory === project.directory)?.mainRuns) || []))
-        : []
+        : []), [project, data])
       const activeMainRuns = mainRunList.filter(item => item?.active)
       // 调试页底部「运行日志」：当前文件的 main 进程日志（与外层该 main 的运行日志同源）
       const thisMainRun = openSource?.fqcn
@@ -1125,16 +1185,44 @@ window.__ModuleLoader__.load({
       }, [dbgBottomOpen, dbgBottomTab, mainLogSignature])
       // 「运行日志」来源：运行时（容器/服务）与 main 调试输出分开展示，避免调试输出把容器日志挤到看不见
       const runtimeLogLines = runtime?.logs || []
-      const mainDebugBlocks = mainRunList.flatMap(runItem => (runItem?.logs || []).length
+      const mainDebugBlocks = useMemo(() => mainRunList.flatMap(runItem => (runItem?.logs || []).length
         ? [`—— main 调试输出（${(runItem.mainClass || '').split('.').pop() || 'main'}）——`, ...runItem.logs]
-        : [])
-      const logs = logSource === 'runtime'
+        : []), [mainRunList])
+      const logs = useMemo(() => (logSource === 'runtime'
         ? runtimeLogLines
         : logSource === 'main'
           ? mainDebugBlocks
-          : [...runtimeLogLines, ...mainDebugBlocks]
+          : [...runtimeLogLines, ...mainDebugBlocks]), [logSource, runtimeLogLines, mainDebugBlocks])
       const filterText = search.trim().toLowerCase()
-      const visibleLogs = logs.filter(line => (!errorsOnly || isError(line)) && (!filterText || line.toLowerCase().includes(filterText)))
+      // 过滤 + 逐行分类一次性算好：原来每次渲染都对 2000 行重跑一遍 filter 和 3 个正则
+      const logRows = useMemo(() => {
+        const rows = []
+        for (const line of logs) {
+          if (errorsOnly && !isError(line)) continue
+          if (filterText && !line.toLowerCase().includes(filterText)) continue
+          rows.push({
+            text: line,
+            cls: isError(line) ? 'f10-log-error'
+              : /\bWARN(?:ING)?\b/.test(line) ? 'f10-log-warn'
+                : /^\[(?:F10|F9|前端)(?:\s[^\]]+)?\]/.test(line) ? 'f10-log-accent' : '',
+          })
+        }
+        return rows
+      }, [logs, errorsOnly, filterText])
+      const visibleLogs = logRows
+      // 复用未变化的行元素：日志只追加时，稳定行不会被重建（React 对同一 element 引用会跳过 diff）
+      // 只在日志页可见时构建，其它 Tab 不为此付出遍历成本
+      const logRowCache = logRowCacheRef.current
+      if (logRowCache.size > 6000) logRowCache.clear()
+      const logRowNodes = activeTab !== 'logs' ? [] : logRows.map((row, index) => {
+        const key = `${index}:${row.cls}:${row.text}`
+        let node = logRowCache.get(key)
+        if (!node) {
+          node = h('div', { key, className: 'f10-log-line ' + row.cls }, row.text)
+          logRowCache.set(key, node)
+        }
+        return node
+      })
 
       useEffect(() => {
         if (follow && consoleRef.current) consoleRef.current.scrollTop = consoleRef.current.scrollHeight
@@ -1235,9 +1323,10 @@ window.__ModuleLoader__.load({
             follow,
             dbgTreeKind,
             logSource,
+            scanInterval,
           },
         })
-      }, [expandedMap, listFilter, sidebarCollapsed, errorsOnly, follow, dbgTreeKind, logSource])
+      }, [expandedMap, listFilter, sidebarCollapsed, errorsOnly, follow, dbgTreeKind, logSource, scanInterval])
 
       // 「断点调试」源码树：恢复展开状态时，为已展开但尚未加载包数据的模块补一次加载
       useEffect(() => {
@@ -1390,6 +1479,8 @@ window.__ModuleLoader__.load({
       async function loadStructuredConfig(targetProject, force = false) {
         if (!targetProject) return
         if (!force && configProject === targetProject.directory && configData) return
+        // 请求令牌：快速切换工程时，A 的响应晚到会把配置页错误地停在 A
+        const token = ++configReqTokenRef.current
         setConfigLoading(true)
         setConfigNotice(null)
         try {
@@ -1399,6 +1490,7 @@ window.__ModuleLoader__.load({
             project: targetProject.directory,
           })
           const cfg = await json('/config?' + query)
+          if (token !== configReqTokenRef.current) return
           setConfigProject(targetProject.directory)
           setConfigData(cfg)
           setConfigDraft(JSON.parse(JSON.stringify(cfg)))
@@ -1407,9 +1499,10 @@ window.__ModuleLoader__.load({
           const sibFe = findSiblingFrontendWithVar(targetProject)
           setSyncFrontendProxy(Boolean(targetProject.frontend?.proxyMismatch || sibFe?.web?.proxyMismatch))
         } catch (error) {
+          if (token !== configReqTokenRef.current) return
           setConfigNotice({ type: 'error', text: error.message })
         } finally {
-          setConfigLoading(false)
+          if (token === configReqTokenRef.current) setConfigLoading(false)
         }
       }
 
@@ -1445,9 +1538,15 @@ window.__ModuleLoader__.load({
           project: targetProject.directory,
         })
         const res = await json('/debug/state?' + query, { signal })
-        if (!signal?.aborted && res?.debug) {
-          setDebugState(res.debug)
+        if (signal?.aborted) return
+        if (!res?.debug) {
+          // 调试器已断开/进程退出：清空，避免界面继续显示上一次的调用栈和变量
+          setDebugState(current => (current ? null : current))
+          return
         }
+        // 内容没变就不 setState：调试页每 750 毫秒全量重渲染同样会掉帧
+        const next = res.debug
+        setDebugState(current => (current && JSON.stringify(current) === JSON.stringify(next) ? current : next))
       }
 
       async function loadSourceList(targetProject, q = '') {
@@ -1643,6 +1742,8 @@ window.__ModuleLoader__.load({
           setFsSearch({ query: q, loading: false, entries: [], truncated: false })
           return
         }
+        // 连续输入时只保留最后一次搜索的结果，避免旧响应覆盖新结果
+        const token = ++fsSearchTokenRef.current
         setFsSearch(prev => ({ query: q, loading: true, entries: prev.query === q ? prev.entries : [], truncated: false }))
         try {
           const query = new URLSearchParams({
@@ -1653,6 +1754,7 @@ window.__ModuleLoader__.load({
             q,
           })
           const res = await json('/debug/sources?' + query)
+          if (token !== fsSearchTokenRef.current) return
           setFsSearch({
             query: q,
             loading: false,
@@ -1660,6 +1762,7 @@ window.__ModuleLoader__.load({
             truncated: Boolean(res.truncated),
           })
         } catch (error) {
+          if (token !== fsSearchTokenRef.current) return
           setFsSearch({ query: q, loading: false, entries: [], truncated: false })
           setDebugError(error.message)
         }
@@ -1737,6 +1840,8 @@ window.__ModuleLoader__.load({
       // 按绝对路径打开任意文本文件（java 命中源码根时同样走后端 mode=file 完整流程）
       async function openFsPath(targetProject, filePath) {
         if (!targetProject || !filePath) return
+        // 请求令牌：快速点两个文件时，先发后到的旧响应不能覆盖新打开的文件
+        const token = ++openReqTokenRef.current
         setSourceLoading(true)
         setDebugError('')
         try {
@@ -1748,11 +1853,13 @@ window.__ModuleLoader__.load({
             path: filePath,
           })
           const res = await json('/debug/sources?' + query)
+          if (token !== openReqTokenRef.current) return
           applyOpenedSource(targetProject, { ...res, fsPath: res.fsPath || filePath })
         } catch (error) {
+          if (token !== openReqTokenRef.current) return
           setDebugError(error.message)
         } finally {
-          setSourceLoading(false)
+          if (token === openReqTokenRef.current) setSourceLoading(false)
         }
       }
 
@@ -2042,11 +2149,19 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         if (dbgTreeKind !== 'dir' || !project || project.framework === 'frontend') return
+        // 只在调试页真正可见时才扫目录树：之前只是点一下工程列表就会多发起一次文件系统扫描
+        if (effectiveViewMode !== 'app' || activeTab !== 'debug') return
+        // 同一工程再次进入调试页：保留已有展开状态，只补加载还没取过的层级
+        if (fsTreeProjectRef.current === project.directory) {
+          if (fsChildren[''] === undefined) void loadFsDir('')
+          return
+        }
+        fsTreeProjectRef.current = project.directory
         setFsChildren({})
         setFsExpanded({})
         void loadFsDir('')
         // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [dbgTreeKind, project?.directory])
+      }, [dbgTreeKind, project?.directory, activeTab, effectiveViewMode])
 
       // 展开某文件的所有祖先目录（按字面绝对路径逐级匹配，含 Junction），并按需加载未缓存的层级
       function expandAncestorsOfPath(targetFsPath) {
@@ -2248,6 +2363,7 @@ window.__ModuleLoader__.load({
 
       async function openSourceFile(targetProject, moduleName, relativePath, scrollLine = 0) {
         if (!targetProject || !relativePath) return
+        const token = ++openReqTokenRef.current
         setSourceLoading(true)
         setDebugError('')
         try {
@@ -2259,16 +2375,19 @@ window.__ModuleLoader__.load({
           })
           if (moduleName) query.set('module', moduleName)
           const res = await json('/debug/sources?' + query)
+          if (token !== openReqTokenRef.current) return
           applyOpenedSource(targetProject, res, scrollLine)
         } catch (error) {
+          if (token !== openReqTokenRef.current) return
           setDebugError(error.message)
         } finally {
-          setSourceLoading(false)
+          if (token === openReqTokenRef.current) setSourceLoading(false)
         }
       }
 
       async function openSourceLocation(targetProject, fqcn, fileHint = '', scrollLine = 0) {
         if (!targetProject || (!fqcn && !fileHint)) return
+        const token = ++openReqTokenRef.current
         setSourceLoading(true)
         setDebugError('')
         try {
@@ -2280,6 +2399,7 @@ window.__ModuleLoader__.load({
           })
           if (fileHint) query.set('file', fileHint)
           const res = await json('/debug/sources?' + query)
+          if (token !== openReqTokenRef.current) return
           if (res?.notFound) {
             setOpenSource(res)
             openFileRef.current = null
@@ -2287,9 +2407,10 @@ window.__ModuleLoader__.load({
           }
           applyOpenedSource(targetProject, res, scrollLine)
         } catch (error) {
+          if (token !== openReqTokenRef.current) return
           setDebugError(error.message)
         } finally {
-          setSourceLoading(false)
+          if (token === openReqTokenRef.current) setSourceLoading(false)
         }
       }
 
@@ -2883,7 +3004,10 @@ window.__ModuleLoader__.load({
         const controller = new AbortController()
         async function pollDebug() {
           try {
-            await loadDebugState(project, controller.signal)
+            // 页面不可见时跳过这次轮询，后台不白白请求
+            if (!(typeof document !== 'undefined' && document.hidden)) {
+              await loadDebugState(project, controller.signal)
+            }
           } catch {
             // ignore transient polling error
           } finally {
@@ -3549,7 +3673,7 @@ window.__ModuleLoader__.load({
         const itemActive = Boolean(itemRuntime.active)
         const itemRunning = itemRuntime.status === 'running'
         const itemIsFe = item.framework === 'frontend'
-        const customPath = readPrefs().projectPrefs?.[item.directory]?.customVisitPath || ''
+        const customPath = prefsSnapshot.projectPrefs?.[item.directory]?.customVisitPath || ''
         const visitUrl = resolveEffectiveUrl(item, itemRuntime, customPath)
         const displayTitle = item.name
         const subHint = (item.subPath && item.subPath !== item.name) ? item.subPath : ''
@@ -4221,6 +4345,11 @@ window.__ModuleLoader__.load({
                     : h('span', { className: 'f10-badge' }, '全部未启动')),
                 h('div', { className: 'f10-path', title: folder.path }, folder.path)),
               h('div', { className: 'f10-head-actions' },
+                h('button', {
+                  type: 'button', className: 'f10-btn', disabled: false,
+                  title: '立即重新扫描工作区（不受自动扫描间隔限制）',
+                  onClick: triggerRefresh,
+                }, icon('refresh'), '刷新'),
                 folder.apps.some(app => app.framework === 'f9' && (app.maven?.relatedModules?.length > 0))
                   ? h('button', {
                     type: 'button',
@@ -4275,7 +4404,7 @@ window.__ModuleLoader__.load({
                 const isFe = app.framework === 'frontend'
                 const needDeps = isFe && (!app.web?.depsInstalled || rt.missingDeps)
                 const installing = Boolean(rt.installing)
-                const customPath = readPrefs().projectPrefs?.[app.directory]?.customVisitPath || ''
+                const customPath = prefsSnapshot.projectPrefs?.[app.directory]?.customVisitPath || ''
                 const visitUrl = resolveEffectiveUrl(app, rt, customPath)
                 const matchedSibPort = isFe ? app.web?.matchedBackendPort : null
                 const proxyBad = isFe && app.web?.proxyMismatch && matchedSibPort
@@ -4409,7 +4538,7 @@ window.__ModuleLoader__.load({
           ? configData.files
           : (data?.configFilesMap?.[project.framework] || fallbackConfigFiles)
         const currentRawMeta = configFiles.find(f => f.id === rawFileId)
-        const activeCustomPath = readPrefs().projectPrefs?.[project.directory]?.customVisitPath || ''
+        const activeCustomPath = prefsSnapshot.projectPrefs?.[project.directory]?.customVisitPath || ''
         const effectiveUrl = resolveEffectiveUrl(project, runtime, getCustomVisitPath(project.directory))
         const headVisitUrl = resolveEffectiveUrl(project, runtime, activeCustomPath)
         const siblingBackend = isFe ? findSiblingBackendForFrontend(project) : null
@@ -4787,8 +4916,17 @@ window.__ModuleLoader__.load({
                             value: srcDraft,
                             onChange: event => setSrcDraft(event.target.value),
                             onScroll: event => {
-                              setSrcScroll({ top: event.target.scrollTop, left: event.target.scrollLeft })
-                              measureVsbar()
+                              const target = event.target
+                              srcScrollPendingRef.current = { top: target.scrollTop, left: target.scrollLeft }
+                              if (srcScrollRafRef.current) return
+                              srcScrollRafRef.current = window.requestAnimationFrame(() => {
+                                srcScrollRafRef.current = 0
+                                const next = srcScrollPendingRef.current
+                                srcScrollPendingRef.current = null
+                                if (!next) return
+                                setSrcScroll(prev => (prev.top === next.top && prev.left === next.left ? prev : next))
+                                measureVsbar()
+                              })
                             },
                             onKeyDown: event => {
                               if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
@@ -5333,17 +5471,13 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button', className: 'f10-btn f10-btn--sm', disabled: !visibleLogs.length,
                 onClick: async () => {
-                  try { await navigator.clipboard.writeText(visibleLogs.join('\n')) }
+                  try { await navigator.clipboard.writeText(visibleLogs.map(row => row.text).join('\n')) }
                   catch { setActionError('无法写入剪贴板，可以选中日志手动复制。') }
                 },
               }, icon('copy'), '复制'),
               h('span', { className: 'f10-count' }, `${visibleLogs.length} / ${logs.length} 行`)),
             h('div', { className: 'f10-console', ref: consoleRef, role: 'region', 'aria-label': '运行日志', tabIndex: 0 },
-              visibleLogs.length ? visibleLogs.map((line, index) => h('div', {
-                key: index,
-                className: 'f10-log-line ' + (isError(line) ? 'f10-log-error' : /\bWARN(?:ING)?\b/.test(line) ? 'f10-log-warn'
-                  : /^\[(?:F10|F9|前端)(?:\s[^\]]+)?\]/.test(line) ? 'f10-log-accent' : ''),
-              }, line)) : h('span', { className: 'f10-empty' }, logs.length ? '没有匹配的日志。' : '启动后，实时控制台输出会显示在这里。'))) : null,
+              visibleLogs.length ? logRowNodes : h('span', { className: 'f10-empty' }, logs.length ? '没有匹配的日志。' : '启动后，实时控制台输出会显示在这里。'))) : null,
 
           activeTab === 'config' ? h('div', { className: 'f10-body f10-body--scroll' },
             h('div', { className: 'f10-cfg-bar' },
@@ -6085,6 +6219,28 @@ window.__ModuleLoader__.load({
                   value: envDraft?.defaults?.debugPort ?? 5005,
                   onChange: event => updateEnvDraft('defaults', 'debugPort', event.target.value),
                 })))),
+          },
+          {
+            id: 'panel',
+            hasIssue: false,
+            node: h('section', { key: 'panel', className: 'f10-cfg-card' },
+              h('div', { className: 'f10-cfg-card-head' },
+                h('span', { className: 'f10-cfg-title' }, '面板行为（本机偏好）'),
+                h('span', { className: 'f10-cfg-sub' }, '保存在本机浏览器，不写入工程文件')),
+              h('div', { className: 'f10-form-grid' },
+                field('工作区自动扫描间隔', h('select', {
+                  value: String(scanInterval),
+                  disabled: envLoading || envSaving,
+                  onChange: event => setScanInterval(Number(event.target.value)),
+                  style: {
+                    font: 'inherit', fontSize: '12px', padding: '4px 6px', borderRadius: '6px',
+                    border: '1px solid var(--f10-line-strong)', background: 'var(--f10-surface)', color: 'var(--f10-ink)',
+                  },
+                },
+                [[60000, '1 分钟'], [300000, '5 分钟'], [600000, '10 分钟'], [0, '仅手动']]
+                  .map(([value, label]) => h('option', { key: value, value: String(value) }, label)))),
+                field('说明', h('div', { className: 'f10-chip', style: { minHeight: '29px' } },
+                  '间隔越长越省 CPU 与磁盘（杀毒软件会扫描这些文件访问）；需要立刻发现新工程时点列表上方的「刷新」')))),
           },
         ]
         // 把当前存在缺失或错误的环境分组卡片置顶，点进弹窗第一眼即可见

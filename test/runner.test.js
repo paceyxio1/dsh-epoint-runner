@@ -2387,7 +2387,11 @@ test('checkJavaFile reuses the on-disk dependency classpath cache after a restar
 test('checkJavaFile reuses an aged on-disk classpath cache instead of rerunning Maven', async () => {
   const base = await mkdtemp(join(tmpdir(), 'dsh-f10-depcp-aged-'))
   let cacheFile = ''
+  const prevTmp = process.env.DSH_F10_TMP
   try {
+    // 插件的临时目录集中到 DSH_F10_TMP，方便用户整目录加杀毒排除项
+    process.env.DSH_F10_TMP = join(base, 'plugintmp')
+    await mkdir(process.env.DSH_F10_TMP, { recursive: true })
     const warDir = join(base, 'EpointBid_JingJia')
     const modDir = join(base, 'jingjiatest.action')
     await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
@@ -2401,7 +2405,7 @@ test('checkJavaFile reuses an aged on-disk classpath cache instead of rerunning 
     // 预置一条「45 分钟前」的磁盘缓存：超出内存 TTL(30 分钟)，但仍在磁盘 TTL(12 小时) 内且 pom 未改
     const pomStat = await stat(pomFile)
     const key = createHash('sha1').update(`${warDir.toLowerCase()}::${f9Toolchain.mavenSettings}`).digest('hex').slice(0, 16)
-    cacheFile = join(tmpdir(), `dsh-f10-depcp-${key}.json`)
+    cacheFile = join(process.env.DSH_F10_TMP, `depcp-${key}.json`)
     await writeFile(cacheFile, JSON.stringify({
       deps: 'D:/.m2/repo/com/epoint/aged.jar',
       at: Date.now() - 45 * 60 * 1000,
@@ -2452,6 +2456,8 @@ test('checkJavaFile reuses an aged on-disk classpath cache instead of rerunning 
     assert.match(javacSpec.env.CLASSPATH, /aged\.jar/)
     await runner.dispose()
   } finally {
+    if (prevTmp === undefined) delete process.env.DSH_F10_TMP
+    else process.env.DSH_F10_TMP = prevTmp
     if (cacheFile) await rm(cacheFile, { force: true }).catch(() => {})
     await rm(base, { recursive: true, force: true })
   }
@@ -2507,7 +2513,7 @@ test('checkJavaFile deletes its temporary compile directory after the check', as
     })
     const check = await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
     assert.equal(check.ok, true)
-    assert.ok(outDir.includes('dsh-f10-javacheck-'))
+    assert.ok(outDir.includes('javacheck-'))
     // 检查结束即删除临时目录，避免每个检查过的文件都在 %TEMP% 留一份 .class
     await assert.rejects(stat(outDir), error => error.code === 'ENOENT')
     await runner.dispose()
@@ -2543,5 +2549,19 @@ test('stop reports a timeout instead of hanging when the process never exits', a
   assert.match(stopped.error, /停止超时/)
   assert.equal(processes[0].forced, 1)
   void started
+  await runner.dispose()
+})
+
+test('status exposes an incrementing rev so the poller can skip unchanged renders', async () => {
+  const { runner, processes } = fixture()
+  await runner.start(project)
+  const before = runner.status(project.directory)
+  assert.equal(typeof before.rev, 'number')
+  processes[0].output.write('一行新的运行日志\n')
+  await tick()
+  const after = runner.status(project.directory)
+  assert.ok(after.rev > before.rev, `${after.rev} 应大于 ${before.rev}`)
+  assert.ok(after.logs?.length === undefined)
+  // 日志内容变化必须推进版本号（用户清空日志时也一样，否则前端会一直显示旧内容）
   await runner.dispose()
 })

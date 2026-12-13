@@ -94,8 +94,28 @@ function isSyntaxErrorMessage(message) {
 }
 
 /**
+ * 插件临时目录：集中到 %LOCALAPPDATA%\dsh-f10-runner\tmp（可用 DSH_F10_TMP 覆盖）。
+ * 集中而不是散落在 %TEMP%，是为了让用户能把这一个路径加进杀毒软件的排除项
+ * （Windows Defender 的排除项不支持通配符，`dsh-f10-*` 这类前缀没法直接排除）。
+ * @returns 目录绝对路径
+ */
+function pluginTempDir() {
+  const override = String(process.env.DSH_F10_TMP || '').trim()
+  if (override) return win32.normalize(override)
+  const base = process.env.LOCALAPPDATA || process.env.APPDATA || tmpdir()
+  return win32.join(base, 'dsh-f10-runner', 'tmp')
+}
+
+/** 确保插件临时目录存在（Maven 的 -Dmdep.outputFile 不会自己建父目录） */
+async function ensurePluginTempDir() {
+  const dir = pluginTempDir()
+  await mkdir(dir, { recursive: true })
+  return dir
+}
+
+/**
  * 预编译检查的临时输出目录：按「工程 + 模块 + 文件」区分，检查结束后由调用方删除，
- * 避免每个检查过的源文件都在 %TEMP% 留下一个带 .class 的目录。
+ * 避免每个检查过的源文件都在临时目录里留下一个带 .class 的目录。
  * @param projectDir - 工程根目录
  * @param moduleName - 模块名（同名相对路径的两个模块不能共用目录）
  * @param relativePath - 相对源码路径
@@ -103,7 +123,7 @@ function isSyntaxErrorMessage(message) {
  */
 function javaCheckDirOf(projectDir, moduleName, relativePath) {
   const key = `${projectDir}::${moduleName || ''}::${relativePath}`
-  return win32.join(tmpdir(), `dsh-f10-javacheck-${createHash('sha1').update(key).digest('hex').slice(0, 12)}`)
+  return win32.join(pluginTempDir(), `javacheck-${createHash('sha1').update(key).digest('hex').slice(0, 12)}`)
 }
 
 export const LAUNCHER = 'gradle.bat'
@@ -215,7 +235,7 @@ async function ensureBootRunInitScript({ debug = false, debugPort = DEFAULT_DEBU
 
   const script = lines.join('\n')
   const hash = createHash('sha1').update(script).digest('hex').slice(0, 12)
-  const initPath = join(tmpdir(), `dsh-f10-runner-init-${hash}.gradle`)
+  const initPath = join(await ensurePluginTempDir(), `runner-init-${hash}.gradle`)
   await writeFile(initPath, script, 'utf8')
   return initPath
 }
@@ -596,7 +616,7 @@ export function createRunner({
   /** 依赖 classpath 磁盘缓存文件路径（按工程目录 + maven settings 区分） */
   function depClasspathCachePath(projectDir, mavenSettings = '') {
     const key = createHash('sha1').update(`${String(projectDir).toLowerCase()}::${mavenSettings || ''}`).digest('hex').slice(0, 16)
-    return win32.join(tmpdir(), `dsh-f10-depcp-${key}.json`)
+    return win32.join(pluginTempDir(), `depcp-${key}.json`)
   }
 
   /**
@@ -630,21 +650,28 @@ export function createRunner({
   /**
    * 清理历史遗留的临时产物（24 小时前的预编译目录与 classpath 临时文件）。
    * 老版本只创建不删除，升级后这些残留不会自己消失，这里在插件加载时顺手扫一次。
+   * 同时兼容旧版本散落在 %TEMP% 的 `dsh-f10-*` 残留。
    */
   async function cleanupStaleTempArtifacts() {
-    try {
-      const root = tmpdir()
-      const entries = await readdir(root, { withFileTypes: true })
-      const cutoff = Date.now() - 24 * 60 * 60 * 1000
-      for (const entry of entries) {
-        if (!/^dsh-f10-(?:javacheck-|single-cp-|main-cp-)/.test(entry.name)) continue
-        const full = win32.join(root, entry.name)
-        const info = await stat(full).catch(() => null)
-        if (!info || info.mtimeMs > cutoff) continue
-        await rm(full, { recursive: true, force: true }).catch(() => {})
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000
+    const roots = []
+    const current = pluginTempDir()
+    roots.push({ dir: current, pattern: /^(?:javacheck-|depcp-|runner-init-|single-cp-|main-cp-)/ })
+    // 旧版本把临时文件放在系统 %TEMP%，迁移后顺手清掉
+    roots.push({ dir: tmpdir(), pattern: /^dsh-f10-(?:javacheck-|single-cp-|main-cp-|depcp-|runner-init-)/ })
+    for (const { dir, pattern } of roots) {
+      try {
+        const entries = await readdir(dir, { withFileTypes: true })
+        for (const entry of entries) {
+          if (!pattern.test(entry.name)) continue
+          const full = win32.join(dir, entry.name)
+          const info = await stat(full).catch(() => null)
+          if (!info || info.mtimeMs > cutoff) continue
+          await rm(full, { recursive: true, force: true }).catch(() => {})
+        }
+      } catch {
+        // 清理失败不影响插件运行
       }
-    } catch {
-      // 清理失败不影响插件运行
     }
   }
   void cleanupStaleTempArtifacts()
@@ -673,7 +700,7 @@ export function createRunner({
     const cached = await readDepClasspathCached(project, toolchain)
     if (cached) return cached
     const now = Date.now()
-    const cpFile = win32.join(tmpdir(), `dsh-f10-single-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
+    const cpFile = win32.join(await ensurePluginTempDir(), `single-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
     try {
       const cpHandle = await spawnTerminal({
         argv: buildMavenArguments({
@@ -718,6 +745,8 @@ export function createRunner({
 
   function recordEvent(run, level, text) {
     if (!run || !text) return
+    // 运行时版本号：前端据此判断 /state 内容是否真的变化，做浅层去重（避免每 1.1 秒全量重渲染）
+    run.rev = (run.rev || 0) + 1
     if (!run.events) run.events = []
     run.events.push({
       id: `${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
@@ -760,6 +789,8 @@ export function createRunner({
     if (!line) return
     run.logs.push(line.slice(0, MAX_LINE_LENGTH))
     if (run.logs.length > LOG_LIMIT) run.logs.shift()
+    // 日志内容变化（新增或裁剪）都会推进版本号，前端轮询据此跳过无变化的渲染
+    run.rev = (run.rev || 0) + 1
     if (!isBackendRun || !run.active || run.status === 'stopping') return
 
     if (run.target === 'frontend') {
@@ -874,6 +905,7 @@ export function createRunner({
         installing: Boolean(run.installing),
         installState: run.installState || null,
         missingDeps: Boolean(run.missingDeps),
+        rev: run.rev || 0,
         recentEvents,
         ...(includeLogs ? { logs: run.logs.slice() } : {}),
       }
@@ -902,6 +934,7 @@ export function createRunner({
       compileState: run.compileState || null,
       jrebel: Boolean(run.jrebel),
       syncModules: run.syncModules !== false,
+      rev: run.rev || 0,
       recentEvents,
       ...(includeLogs ? { logs: run.logs.slice() } : {}),
     }
@@ -1831,7 +1864,7 @@ export function createRunner({
       append(run, '[F9] 依赖 classpath 命中缓存，跳过 Maven 解析。', false)
     } else {
       append(run, '[F9] 解析 war 依赖 classpath（dependency:build-classpath，不改打包产物）…', false)
-      const cpFile = win32.join(tmpdir(), `dsh-f10-main-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
+      const cpFile = win32.join(await ensurePluginTempDir(), `main-cp-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
       try {
         const cpHandle = await spawnTerminal({
           argv: buildMavenArguments({
