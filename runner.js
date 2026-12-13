@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
-import { access, copyFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { access, copyFile, cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { createConnection, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, win32 } from 'node:path'
-import { stripVTControlCharacters } from 'node:util'
+import { promisify, stripVTControlCharacters } from 'node:util'
 import { detectJrebelAgent, inspectEffectiveEnvironment } from './settings.js'
 import { inspectTomcatHttpPort } from './project.js'
 import { javaArchitecture, resolveJrebelJvmOption } from './jrebel.js'
@@ -130,6 +131,82 @@ export const LAUNCHER = 'gradle.bat'
 export const PNPM_LAUNCHER = 'pnpm.cmd'
 export const DEFAULT_DEBUG_PORT = 5005
 export const DEFAULT_FRONTEND_PORT = 5173
+
+const execFileAsync = promisify(execFile)
+
+/**
+ * 从 `netstat -ano` 输出里找出监听指定端口的 PID。
+ * @param output - netstat 原始输出
+ * @param port - 端口号
+ * @returns 第一个匹配的 PID，未找到返回 0
+ */
+export function parseNetstatListeningPid(output, port) {
+  const wanted = Number(port)
+  if (!Number.isInteger(wanted) || wanted < 1 || wanted > 65535) return 0
+  for (const raw of String(output || '').split(/\r?\n/)) {
+    const cols = raw.trim().split(/\s+/)
+    // 典型行：TCP  0.0.0.0:8080  0.0.0.0:0  LISTENING  12345
+    if (cols.length < 5) continue
+    if (!/^(?:TCP|TCPv6)$/i.test(cols[0])) continue
+    if (!/(?:LISTENING|侦听|监听)/i.test(cols[3])) continue
+    const local = cols[1]
+    const localPort = Number(local.slice(local.lastIndexOf(':') + 1))
+    if (localPort !== wanted) continue
+    const pid = Number(cols[4])
+    if (Number.isInteger(pid) && pid > 0) return pid
+  }
+  return 0
+}
+
+/**
+ * 从 `tasklist /FO CSV /NH` 输出里解析进程名。
+ * @param output - tasklist 原始输出
+ * @returns 进程名（找不到返回空串）
+ */
+export function parseTasklistName(output) {
+  const line = String(output || '').split(/\r?\n/).find(item => item.trim())
+  if (!line) return ''
+  const match = line.match(/^"([^"]*)"/)
+  return match ? match[1] : ''
+}
+
+/**
+ * 查询端口占用：谁在监听这个端口（Windows 下用 netstat + tasklist）。
+ * 只看不杀，便于用户在启动前先确认端口被什么程序占着。
+ * @param port - 端口号
+ * @param options.exec - 可替换的 execFile 实现（测试注入）
+ * @returns { port, inUse, pid, name }
+ */
+export async function inspectPortUsage(port, { exec = execFileAsync } = {}) {
+  const wanted = Number(port)
+  if (!Number.isInteger(wanted) || wanted < 1 || wanted > 65535) throw new Error('端口号无效')
+  if (process.platform !== 'win32') throw new Error('端口占用查询目前仅支持 Windows')
+  const netstat = await exec('netstat.exe', ['-ano'], { timeout: 8000, windowsHide: true }).catch(() => ({ stdout: '' }))
+  const pid = parseNetstatListeningPid(netstat?.stdout || '', wanted)
+  if (!pid) return { port: wanted, inUse: false, pid: 0, name: '' }
+  const list = await exec('tasklist.exe', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { timeout: 5000, windowsHide: true })
+    .catch(() => ({ stdout: '' }))
+  return { port: wanted, inUse: true, pid, name: parseTasklistName(list?.stdout || '') }
+}
+
+/**
+ * 结束占用端口的进程（taskkill /T /F）。
+ * @param pid - 目标 PID
+ * @param options.exec - 可替换的 execFile 实现（测试注入）
+ * @returns { pid, killed }
+ */
+export async function killPortProcess(pid, { exec = execFileAsync } = {}) {
+  const wanted = Number(pid)
+  if (!Number.isInteger(wanted) || wanted <= 0) throw new Error('进程号无效')
+  // 不杀自己和宿主进程，避免误点把 DSH 一起带走
+  if (wanted === process.pid) throw new Error('不能结束 DSH 自身的进程')
+  if (process.platform !== 'win32') throw new Error('结束占用进程目前仅支持 Windows')
+  const result = await exec('taskkill.exe', ['/PID', String(wanted), '/T', '/F'], { timeout: 8000, windowsHide: true })
+    .catch(error => ({ stderr: String(error?.message || error || ''), failed: true }))
+  if (result?.failed) throw new Error('结束进程失败：' + String(result.stderr || '').split(/\r?\n/)[0])
+  return { pid: wanted, killed: true }
+}
+
 const LOG_LIMIT = 2000
 const MAX_LINE_LENGTH = 4096
 const UTF8_JAVA_TOOL_OPTIONS = '-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8'
@@ -607,6 +684,8 @@ export function createRunner({
     ? checkLauncher
     : (launcher => checkExecutable(launcher))
   const runs = new Map()
+  // 上一次启动的阶段耗时（按工程目录），用于「本次 vs 上次」的启动瀑布对比
+  const phaseHistory = new Map()
   // 单文件编译的第三方依赖 classpath 缓存（按 war 工程目录，30 分钟）
   const depClasspathCache = new Map()
   const DEP_CLASSPATH_TTL_MS = 30 * 60 * 1000
@@ -879,6 +958,7 @@ export function createRunner({
     const reachable = run.mainRun || await listening(run.port)
     if (reachable && run.active && run.status !== 'stopping') {
       run.status = 'running'
+      markPhase(run, '应用就绪')
       const readyUrl = run.target === 'frontend' ? (run.resolvedUrl || run.url) : (run.url || run.project.url)
       recordEvent(run, 'ok', `已就绪${readyUrl ? '：' + readyUrl : (run.mainRun ? '（主类进程）' : '')}`)
     }
@@ -892,6 +972,11 @@ export function createRunner({
     }
     if ((run.startMarker || run.tomcatLoading) && run.status === 'starting') void markReady(run)
     const recentEvents = (run.events || []).slice(-10).reverse()
+    const phaseInfo = {
+      phases: Array.isArray(run.phases) ? run.phases : [],
+      lastPhases: (phaseHistory.get(run.project?.directory || run.cwd) || []).slice(),
+      phaseStartAt: run.phaseStartAt || null,
+    }
     if (run.target === 'frontend') {
       return {
         framework: 'frontend',
@@ -907,6 +992,7 @@ export function createRunner({
         missingDeps: Boolean(run.missingDeps),
         rev: run.rev || 0,
         recentEvents,
+        ...phaseInfo,
         ...(includeLogs ? { logs: run.logs.slice() } : {}),
       }
     }
@@ -936,13 +1022,17 @@ export function createRunner({
       syncModules: run.syncModules !== false,
       rev: run.rev || 0,
       recentEvents,
+      ...phaseInfo,
       ...(includeLogs ? { logs: run.logs.slice() } : {}),
     }
   }
 
   function status(directory, includeLogs = false) {
     const run = runs.get(directory)
-    return formatStatus(run, includeLogs, run?.target || 'backend')
+    const state = formatStatus(run, includeLogs, run?.target || 'backend')
+    // 没有运行记录时也把上次启动的阶段表带出去，前端才能对比「这次 vs 上次」
+    if (!run) state.lastPhases = (phaseHistory.get(directory) || []).slice()
+    return state
   }
 
   function statusFrontend(directory, includeLogs = false) {
@@ -956,6 +1046,25 @@ export function createRunner({
     return [...runs.entries()]
       .filter(([key, run]) => key.startsWith(prefix) && run && run.target === 'backend')
       .map(([, run]) => formatStatus(run, includeLogs, 'backend'))
+  }
+
+  /**
+   * 记录启动阶段耗时（启动瀑布用）：每段保存「距本次启动开始的累计毫秒」。
+   * 进程退出后把最后一次的阶段表存进 phaseHistory，供下次对比。
+   */
+  function markPhase(run, name) {
+    if (!run) return
+    const now = Date.now()
+    if (!run.phaseStartAt) run.phaseStartAt = now
+    if (!Array.isArray(run.phases)) run.phases = []
+    run.phases.push({ name, ms: now - run.phaseStartAt })
+    run.rev = (run.rev || 0) + 1
+  }
+
+  function savePhaseHistory(run) {
+    if (!run?.phases?.length) return
+    const key = run.project?.directory || run.cwd
+    if (key) phaseHistory.set(key, run.phases.slice())
   }
 
   function watch(run, handle) {
@@ -981,6 +1090,7 @@ export function createRunner({
       run.status = stopped ? 'stopped' : 'failed'
       const exitLabel = run.target === 'frontend' ? '前端服务' : (run.framework === 'f9' ? 'Maven / Tomcat' : 'Gradle')
       if (!stopped) run.error = error ? message(error) : `${exitLabel} 已退出，退出码 ` + (run.exitCode ?? '未知')
+      savePhaseHistory(run)
       recordEvent(run, stopped ? 'info' : 'error', run.error || `已停止（端口 :${run.port} 已释放）`)
       append(run, `${logTag(run)} ` + (run.error ?? '进程已退出。'))
     }
@@ -1087,11 +1197,13 @@ export function createRunner({
   async function launch(run, prepareLaunch) {
     try {
       await run.verifyLauncher()
+      markPhase(run, '环境校验')
       for (const [port, label] of run.portChecks) {
         if (await portBusy(port)) throw new Error(label + '端口 ' + port + ' 已被占用')
       }
       if (run.controller.signal.aborted) return
       const prepared = await prepareLaunch()
+      markPhase(run, '前置构建/依赖同步')
       if (!prepared || run.controller.signal.aborted) return
       const argv = Array.isArray(prepared) ? prepared : prepared.argv
       const env = Array.isArray(prepared)
@@ -1111,6 +1223,7 @@ export function createRunner({
         signal: run.controller.signal,
       })
       watch(run, run.handle)
+      markPhase(run, '拉起进程')
     } catch (error) {
       if (run.status === 'stopping') return
       run.status = 'failed'
@@ -2502,6 +2615,7 @@ export function createRunner({
       const outputDir = win32.join(baseDir, '_docs', '更新文档', shanghaiDateString())
       await mkdir(outputDir, { recursive: true })
       const jars = []
+      const artifacts = []
       let webappFiles = 0
       const webappModules = []
       for (const mod of picked) {
@@ -2510,6 +2624,8 @@ export function createRunner({
         const dest = win32.join(outputDir, jar.name)
         await copyFile(jar.path, dest)
         jars.push({ name: jar.name, path: dest })
+        const jarStat = await stat(dest).catch(() => null)
+        artifacts.push({ name: jar.name, size: jarStat?.size || 0, kind: 'jar' })
         const webappDir = win32.join(mod.directory, 'src', 'main', 'webapp')
         const webappStat = await stat(webappDir).catch(() => null)
         if (webappStat?.isDirectory()) {
@@ -2543,6 +2659,8 @@ export function createRunner({
           const configDest = win32.join(destConfigDir, configId)
           await copyFile(found, configDest)
           configFiles.push({ name: configId, path: configDest })
+          const configStat = await stat(configDest).catch(() => null)
+          artifacts.push({ name: configId, size: configStat?.size || 0, kind: 'config' })
         }
         if (configFiles.length) {
           append(run, `${logPrefix} 已复制工程配置文件 ${configFiles.length} 个到 ${win32.join(outputDir, warConfigDirName)}`)
@@ -2551,7 +2669,7 @@ export function createRunner({
       const summary = `更新打包完成（${jars.length} 个 jar${webappFiles ? `，前台资源 ${webappFiles} 个文件` : ''}${configFiles.length ? `，工程配置 ${configFiles.length} 个` : ''}）→ ${outputDir}`
       recordEvent(run, 'ok', summary)
       append(run, `${logPrefix} ${summary}`)
-      return { ok: true, outputDir, jars, webappFiles, webappModules, configFiles, skippedConfigs }
+      return { ok: true, outputDir, jars, webappFiles, webappModules, configFiles, skippedConfigs, artifacts }
     } catch (error) {
       // 打包失败：把本次 Maven 输出尾部带回前端（弹窗可直接展开看），并落盘一份完整日志
       const tail = run.logs.slice(logStart).slice(-240)
@@ -2613,6 +2731,55 @@ export function createRunner({
     return result
   }
 
+  // —— 预编译结果落盘缓存：按源文件 mtime+size 命中，重新打开同一文件不再起 javac ——
+  const JAVA_CHECK_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+
+  /** 预编译诊断缓存文件路径（按工程 + 模块 + 文件） */
+  function javaCheckCachePath(projectDir, moduleName, relativePath) {
+    const key = createHash('sha1').update(`${projectDir}::${moduleName || ''}::${relativePath}`).digest('hex').slice(0, 16)
+    return win32.join(pluginTempDir(), 'javacheck-cache', `${key}.json`)
+  }
+
+  /**
+   * 读取预编译诊断缓存：文件没改过（mtime+size 一致）且未超期才复用。
+   * @returns 缓存命中的检查结果（带 cached 标记），未命中返回 null
+   */
+  async function readJavaCheckCache(projectDir, moduleName, relativePath, sourceFile) {
+    const raw = await readFile(javaCheckCachePath(projectDir, moduleName, relativePath), 'utf8').catch(() => '')
+    if (!raw) return null
+    let parsed = null
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return null
+    }
+    if (!parsed?.result || Date.now() - Number(parsed.at || 0) > JAVA_CHECK_CACHE_TTL_MS) return null
+    const info = await stat(sourceFile).catch(() => null)
+    if (!info?.isFile()) return null
+    if (Number(parsed.size) !== info.size || Math.round(Number(parsed.mtimeMs)) !== Math.round(info.mtimeMs)) return null
+    return { ...parsed.result, cached: true, cachedAt: new Date(Number(parsed.at)).toISOString() }
+  }
+
+  /** 写入预编译诊断缓存（只存结果，不存临时 class 目录） */
+  async function writeJavaCheckCache(projectDir, moduleName, relativePath, sourceFile, result) {
+    const info = await stat(sourceFile).catch(() => null)
+    if (!info?.isFile()) return
+    const file = javaCheckCachePath(projectDir, moduleName, relativePath)
+    const payload = {
+      at: Date.now(),
+      size: info.size,
+      mtimeMs: Math.round(info.mtimeMs),
+      result: {
+        ok: result.ok !== false,
+        encoding: result.encoding || '',
+        diagnostics: Array.isArray(result.diagnostics) ? result.diagnostics : [],
+        partial: result.partial === true,
+      },
+    }
+    await mkdir(win32.dirname(file), { recursive: true }).catch(() => {})
+    await writeFile(file, JSON.stringify(payload), 'utf8').catch(() => {})
+  }
+
   async function compileSingleFileInner(project, { moduleName = '', relativePath = '', check = false } = {}) {
     if (closed) throw new Error('插件正在关闭')
     if (!relativePath || !/\.java$/i.test(relativePath)) throw new Error('仅支持编译 .java 源文件')
@@ -2631,11 +2798,25 @@ export function createRunner({
     const sourceFile = win32.join(mod.directory, 'src', 'main', 'java', ...String(relativePath).split(/[\\/]/))
     const sourceStat = await stat(sourceFile).catch(() => null)
     if (!sourceStat?.isFile()) throw new Error('源文件不存在：' + sourceFile)
+    // 预编译检查：文件没改过就直接复用上次诊断（重新打开同一文件秒出，不再起 javac）
+    if (check) {
+      const cached = await readJavaCheckCache(project.directory, moduleName, relativePath, sourceFile)
+      if (cached) return cached
+    }
     // check 模式（保存前/打开时的预编译检查）输出到临时目录，不污染 target/classes 也不触发 JRebel 重载
     const classesDir = check
       ? javaCheckDirOf(project.directory, moduleName, relativePath)
       : win32.join(mod.directory, 'target', 'classes')
+    // 热编译（非 check）：先编到临时目录，成功后再整体覆盖 target/classes。
+    // 直接编进 target/classes 时，语法/符号错误会让 javac 留下半成品 class，
+    // JRebel 加载到半新半旧的类就会处于不一致状态；改成「成功才替换」，失败时旧 class 原样保留。
+    const stagingDir = check
+      ? classesDir
+      : win32.join(pluginTempDir(), `compile-${createHash('sha1').update(`${project.directory}::${moduleName || ''}::${relativePath}`).digest('hex').slice(0, 12)}`)
+    await mkdir(stagingDir, { recursive: true })
     await mkdir(classesDir, { recursive: true })
+    // 上一次异常退出可能留下半成品，编译前先清空（只清插件自己的临时目录）
+    if (!check) await rm(stagingDir, { recursive: true, force: true }).then(() => mkdir(stagingDir, { recursive: true })).catch(() => {})
 
     // 第三方依赖 classpath：按 war 解析并缓存，避免每次保存都跑 maven。
     // 内存缓存之外再做磁盘缓存：dependency:build-classpath 会起一个完整的 Maven JVM（很吃 CPU），
@@ -2660,7 +2841,7 @@ export function createRunner({
     // javac 是短命 JVM：关掉 C2 分层编译并改用串行 GC，能明显降低启动阶段的 CPU 峰值，
     // 预编译检查只追求「快出错」，不需要长跑优化
     const javacJvmFlags = ['-J-XX:TieredStopAtLevel=1', '-J-XX:+UseSerialGC', '-J-Xmx512m']
-    const runOnce = async (encoding, file = sourceFile, outDir = classesDir) => {
+    const runOnce = async (encoding, file = sourceFile, outDir = stagingDir) => {
       const handle = await spawnTerminal({
         argv: [javacExe, ...javacJvmFlags, '-encoding', encoding, '-d', outDir, file],
         cwd: mod.directory,
@@ -2763,6 +2944,8 @@ export function createRunner({
 
     if (attempt.exitCode !== 0) {
       let diagnostics = parseJavacDiagnostics(attempt.lines, sourceFile)
+      // 编译失败：丢弃临时产物，target/classes 里上一版 class 原样保留（避免 JRebel 加载半成品）
+      if (!check) await rm(stagingDir, { recursive: true, force: true }).catch(() => {})
       // 展示用尾部：把「含诊断头的行」优先保留，避免展示片段里一条错误都看不到
       const tail = attempt.lines.filter(line => /\.java:\d+:\s*(?:error|warning|错误|警告)/i.test(line)).slice(-40)
       const tailLines = tail.length ? tail : attempt.lines.slice(-40)
@@ -2775,7 +2958,9 @@ export function createRunner({
           if (merged) diagnostics = merged
           else partial = true
         }
-        return { ok: false, encoding, diagnostics, partial, lines: tailLines, sourceFile }
+        const results = { ok: false, encoding, diagnostics, partial, lines: tailLines, sourceFile }
+        await writeJavaCheckCache(project.directory, moduleName, relativePath, sourceFile, results).catch(() => {})
+        return results
       }
       if (!attempt.lines.length) {
         throw new Error('javac 编译失败：进程无输出（请检查「环境配置」中 F9 的 JDK 路径是否正确，javac.exe 是否存在）')
@@ -2790,7 +2975,14 @@ export function createRunner({
     const relativeSlash = String(relativePath).replace(/\\/g, '/')
     const className = `${relativeSlash.slice(0, -'.java'.length).replace(/\//g, '.')}`
     const ms = Date.now() - startedAt
-    if (check) return { ok: true, encoding, ms, className, diagnostics: [] }
+    if (check) {
+      const okResult = { ok: true, encoding, ms, className, diagnostics: [] }
+      await writeJavaCheckCache(project.directory, moduleName, relativePath, sourceFile, okResult).catch(() => {})
+      return okResult
+    }
+    // 编译成功：把临时产物整体覆盖进 target/classes（一次替换，JRebel 不会读到半新半旧的类）
+    await cp(stagingDir, classesDir, { recursive: true, force: true })
+    await rm(stagingDir, { recursive: true, force: true }).catch(() => {})
     // 编译结果写入该工程活跃的 main 调试运行日志（存在时），便于在调试页查看
     for (const [, runItem] of runs.entries()) {
       if (runItem?.mainRun && runItem.active && runItem.project?.directory === project.directory) {

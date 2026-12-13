@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -11,6 +11,7 @@ import {
   createDebuggerManager,
   extractPrimaryFqcn,
   findSourceForLocation,
+  listRecentFiles,
   listSourceFiles,
   listSourceTree,
   parseHitOrStepEvent,
@@ -508,4 +509,84 @@ test('directory search does not walk the same junction twice', async t => {
   assert.ok(res.entries.some(item => item.path.endsWith('Demo.java')))
   // 已经访问过的目录（junction 目标）不再重复进入
   assert.ok(!res.entries.some(item => /[\\/]loop[\\/]/i.test(item.path)), JSON.stringify(res.entries.map(e => e.path)))
+})
+
+test('listRecentFiles returns java sources ordered by modification time', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-dbg-recent-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dir = join(root, 'app')
+  const pkgDir = join(dir, 'src', 'main', 'java', 'com', 'demo')
+  await mkdir(pkgDir, { recursive: true })
+  await writeFile(join(pkgDir, 'Older.java'), 'package com.demo;\nclass Older {}\n')
+  await writeFile(join(pkgDir, 'Newer.java'), 'package com.demo;\nclass Newer {}\n')
+  const old = new Date(Date.now() - 60 * 60 * 1000)
+  await utimes(join(pkgDir, 'Older.java'), old, old)
+  const project = { framework: 'f9', directory: dir, name: 'demo', maven: { relatedModules: [] } }
+
+  const files = await listRecentFiles(project, 10)
+  assert.equal(files.length, 2)
+  assert.equal(files[0].className, 'Newer')
+  assert.equal(files[0].moduleName, 'demo')
+  assert.equal(files[0].relativePath, 'com/demo/Newer.java')
+  assert.ok(files[0].mtimeMs >= files[1].mtimeMs)
+  // limit 生效
+  assert.equal((await listRecentFiles(project, 1)).length, 1)
+})
+
+test('debugger reports a timeout instead of treating a stuck jdb as success', async t => {  const root = await mkdtemp(join(tmpdir(), 'dsh-dbg-timeout-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const jdkDir = join(root, 'jdk')
+  const projDir = join(root, 'app')
+  await mkdir(join(jdkDir, 'bin'), { recursive: true })
+  await mkdir(join(projDir, 'src', 'main', 'java', 'com', 'demo'), { recursive: true })
+  await writeFile(join(jdkDir, 'bin', 'jdb.exe'), '')
+  await writeFile(join(projDir, 'src', 'main', 'java', 'com', 'demo', 'OrderAction.java'), [
+    'package com.demo;',
+    'public class OrderAction {',
+    '  public void save(int id) {',
+    '    System.out.println(id);',
+    '  }',
+    '}',
+  ].join('\n'))
+
+  const project = {
+    framework: 'f9',
+    directory: projDir,
+    name: 'order-app',
+    maven: { toolchain: { javaHome: jdkDir } },
+  }
+  let proc = null
+  const mgr = createDebuggerManager({
+    commandTimeoutMs: 120,
+    spawnProcess() {
+      proc = new EventEmitter()
+      proc.stdin = new PassThrough()
+      proc.stdout = new PassThrough()
+      proc.stderr = new PassThrough()
+      proc.kill = () => { proc.emit('exit', 0) }
+      // 只在初始化时应答；之后对任何命令都不返回，模拟 jdb 卡死
+      setImmediate(() => { proc.stdout.write('Initializing jdb ...\n> ') })
+      return proc
+    },
+  })
+  await mgr.attach(project, { debugPort: 5005 })
+  assert.ok(proc)
+
+  // 断点设置超时：不能显示成「已设置」，要在断点上标出原因
+  const st = await mgr.setBreakpoint(project, {
+    className: 'com.demo.OrderAction',
+    line: 4,
+    moduleName: 'order-app',
+    relativePath: 'com/demo/OrderAction.java',
+  })
+  assert.equal(st.breakpoints[0].verified, false)
+  assert.match(st.breakpoints[0].error, /无响应/)
+
+  // 命中暂停后求值超时：报错而不是返回空字符串
+  proc.stdout.write('\r\nBreakpoint hit: ')
+  proc.stdout.write('"thread=http-exec-1", com.demo.OrderAction.save(), line=4 bci=0\r\n')
+  proc.stdout.write('http-exec-1[1] ')
+  await tick(80)
+  await assert.rejects(() => mgr.evalExpr(projDir, 'id'), /无响应/)
+  await assert.rejects(() => mgr.step(projDir, 'next'), /无响应/)
 })

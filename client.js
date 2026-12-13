@@ -224,6 +224,31 @@ window.__ModuleLoader__.load({
       '.f10-log-error{color:var(--f10-log-err)}',
       '.f10-log-warn{color:var(--f10-log-wrn)}',
       '.f10-log-accent{color:var(--f10-log-acc)}',
+      '.f10-log-collapsed{color:var(--f10-faint);font-style:italic;user-select:none}',
+      '.f10-phases{display:flex;flex-direction:column;gap:4px;padding:6px 10px;border:1px solid var(--f10-line);border-radius:6px;background:var(--f10-raised)}',
+      '.f10-phases-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;font-weight:700;color:var(--f10-ink)}',
+      '.f10-phases-diff{font-weight:500;color:var(--f10-muted)}',
+      '.f10-phases-diff.is-slow{color:var(--f10-warn)}',
+      '.f10-phases-diff.is-fast{color:var(--f10-ok)}',
+      '.f10-phases-bars{display:flex;gap:2px;height:16px;align-items:stretch}',
+      '.f10-phase{display:flex;align-items:center;justify-content:center;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;border-radius:3px;font:10.5px Consolas,"Microsoft YaHei",monospace;background:color-mix(in srgb,var(--f10-accent) 20%,transparent);color:var(--f10-ink);min-width:0}',
+      '.f10-port-list{display:flex;flex-direction:column;gap:8px}',
+      '.f10-port-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--f10-line);border-radius:8px;background:var(--f10-raised);flex-wrap:wrap}',
+      '.f10-port-main{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}',
+      '.f10-port-title{font:700 12px Consolas,"Microsoft YaHei",monospace;color:var(--f10-ink)}',
+      '.f10-port-state{font-size:11.5px;color:var(--f10-muted)}',
+      '.f10-port-state.is-bad{color:var(--f10-bad)}',
+      '.f10-port-state.is-ok{color:var(--f10-ok)}',
+      '.f10-port-actions{display:flex;gap:6px;align-items:center}',
+      '.f10-pkg-diff{display:flex;flex-direction:column;gap:4px;padding:8px 10px;border:1px solid var(--f10-line);border-radius:8px;background:var(--f10-raised);font-size:11.5px;overflow-wrap:anywhere}',
+      '.f10-pkg-diff-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}',
+      '.f10-diff-add{color:var(--f10-ok)}',
+      '.f10-diff-chg{color:var(--f10-warn)}',
+      '.f10-diff-del{color:var(--f10-bad)}',
+      '.f10-recent{border-bottom:1px solid var(--f10-line);padding-bottom:2px;margin-bottom:2px}',
+      '.f10-recent-hint{padding:4px 8px;font-size:11.5px;color:var(--f10-faint)}',
+      '.f10-recent-row .f10-dbg-tree-sub{margin-left:auto}',
+      '.f10-log-line[title^="跳到源码"]:hover{background:color-mix(in srgb,var(--f10-accent) 14%,transparent);border-radius:3px}',
       '.f10-empty{color:var(--f10-muted);font-style:italic}',
       '.f10-cfg-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:9px 12px;border:1px solid var(--f10-line);border-radius:8px;background:var(--f10-raised);flex:0 0 auto}',
       '.f10-cfg-card{border:1px solid var(--f10-line);border-radius:8px;background:var(--f10-raised);padding:12px;display:flex;flex-direction:column;gap:10px}',
@@ -734,6 +759,8 @@ window.__ModuleLoader__.load({
       const [search, setSearch] = useState('')
       const [errorsOnly, setErrorsOnly] = useState(Boolean(savedUi.errorsOnly))
       const [follow, setFollow] = useState(savedUi.follow === undefined ? true : Boolean(savedUi.follow))
+      // 连续长异常栈折叠（默认开）：日志里 `at xx.yy(Zz.java:12)` 可点击跳源码
+      const [collapseStacks, setCollapseStacks] = useState(savedUi.collapseStacks === undefined ? true : Boolean(savedUi.collapseStacks))
       // 工作区自动扫描间隔（毫秒，0 = 仅手动）：默认 5 分钟，扫描会遍历大量目录，间隔太长则新工程要手动刷新
       const [scanInterval, setScanInterval] = useState(Number.isFinite(Number(savedUi.scanInterval)) && Number(savedUi.scanInterval) >= 0
         ? Number(savedUi.scanInterval)
@@ -806,6 +833,10 @@ window.__ModuleLoader__.load({
       // 目录加载状态按路径记录（定位时会同时展开并加载多层，单一字符串会把并发状态互相覆盖）
       const [fsLoadingPaths, setFsLoadingPaths] = useState({})
       const [fsRootsLoading, setFsRootsLoading] = useState(false)
+      // 「最近修改」入口：按 mtime 倒序列出最近改过的 Java 文件，减少在树里翻目录
+      const [recentFiles, setRecentFiles] = useState([])
+      const [recentOpen, setRecentOpen] = useState(false)
+      const [recentLoading, setRecentLoading] = useState(false)
       // 目录树右键菜单与内联重命名（IDEA 风格：菜单项「刷新 / 重命名 / 在资源管理器中打开」）
       const [fsMenu, setFsMenu] = useState(null)
       const [fsRenaming, setFsRenaming] = useState(null)
@@ -883,10 +914,12 @@ window.__ModuleLoader__.load({
       const [evalResult, setEvalResult] = useState(null)
       const [inspectorLogTab, setInspectorLogTab] = useState('console')
 
-      const [modalMode, setModalMode] = useState('') // '' | 'add' | 'clean' | 'settings'
+      const [modalMode, setModalMode] = useState('') // '' | 'add' | 'clean' | 'settings' | 'ports'
       const [addPathInput, setAddPathInput] = useState('')
       const [modalError, setModalError] = useState('')
       const [modalBusy, setModalBusy] = useState(false)
+      // 端口占用面板：每个端口一行的查询结果（pid / 进程名 / 是否在用）
+      const [portRows, setPortRows] = useState([])
       const [cleanChecked, setCleanChecked] = useState({})
       const [envData, setEnvData] = useState(null)
       const [envDraft, setEnvDraft] = useState(null)
@@ -1194,31 +1227,68 @@ window.__ModuleLoader__.load({
           ? mainDebugBlocks
           : [...runtimeLogLines, ...mainDebugBlocks]), [logSource, runtimeLogLines, mainDebugBlocks])
       const filterText = search.trim().toLowerCase()
+      // 栈帧识别：`at com.x.Y.m(Y.java:123)` → 可点击跳到源码（Epoint 的异常栈很长，这条最省时间）
+      const STACK_FRAME_RE = /^\s*at\s+([\w$]+(?:\.[\w$]+)*)\.([\w$<>]+)\(([^():]*\.java):(\d+)\)/
+      function stackFrameOf(line) {
+        const match = STACK_FRAME_RE.exec(line || '')
+        if (!match) return null
+        return { fqcn: match[1], method: match[2], file: match[3], line: Number(match[4]) || 0 }
+      }
       // 过滤 + 逐行分类一次性算好：原来每次渲染都对 2000 行重跑一遍 filter 和 3 个正则
       const logRows = useMemo(() => {
+        const makeRow = line => ({
+          kind: 'line',
+          text: line,
+          frame: stackFrameOf(line),
+          cls: isError(line) ? 'f10-log-error'
+            : /\bWARN(?:ING)?\b/.test(line) ? 'f10-log-warn'
+              : /^\[(?:F10|F9|前端)(?:\s[^\]]+)?\]/.test(line) ? 'f10-log-accent' : '',
+        })
         const rows = []
-        for (const line of logs) {
+        for (let index = 0; index < logs.length; index++) {
+          const line = logs[index]
           if (errorsOnly && !isError(line)) continue
           if (filterText && !line.toLowerCase().includes(filterText)) continue
-          rows.push({
-            text: line,
-            cls: isError(line) ? 'f10-log-error'
-              : /\bWARN(?:ING)?\b/.test(line) ? 'f10-log-warn'
-                : /^\[(?:F10|F9|前端)(?:\s[^\]]+)?\]/.test(line) ? 'f10-log-accent' : '',
-          })
+          // 连续长堆栈折叠：只留前 3 帧 + 折叠行，避免一个异常刷满整屏
+          if (collapseStacks && stackFrameOf(line)) {
+            let end = index
+            while (end + 1 < logs.length && stackFrameOf(logs[end + 1])) end++
+            const runLength = end - index + 1
+            if (runLength >= 8) {
+              for (let k = index; k < index + 3; k++) rows.push(makeRow(logs[k]))
+              rows.push({ kind: 'summary', text: `… 已折叠 ${runLength - 3} 行堆栈`, count: runLength - 3 })
+              index = end
+              continue
+            }
+          }
+          rows.push(makeRow(line))
         }
         return rows
-      }, [logs, errorsOnly, filterText])
+      }, [logs, errorsOnly, filterText, collapseStacks])
       const visibleLogs = logRows
       // 复用未变化的行元素：日志只追加时，稳定行不会被重建（React 对同一 element 引用会跳过 diff）
       // 只在日志页可见时构建，其它 Tab 不为此付出遍历成本
       const logRowCache = logRowCacheRef.current
       if (logRowCache.size > 6000) logRowCache.clear()
       const logRowNodes = activeTab !== 'logs' ? [] : logRows.map((row, index) => {
-        const key = `${index}:${row.cls}:${row.text}`
+        const key = `${index}:${row.kind}:${row.cls || ''}:${row.text}`
         let node = logRowCache.get(key)
         if (!node) {
-          node = h('div', { key, className: 'f10-log-line ' + row.cls }, row.text)
+          if (row.kind === 'summary') {
+            node = h('div', { key, className: 'f10-log-line f10-log-collapsed', title: '关闭工具栏的「堆栈折叠」可查看完整栈' }, row.text)
+          } else if (row.frame) {
+            node = h('div', {
+              key,
+              className: 'f10-log-line ' + row.cls,
+              style: { cursor: 'pointer' },
+              title: `跳到源码：${row.frame.fqcn}.${row.frame.method}(${row.frame.file}:${row.frame.line})`,
+              onClick: () => {
+                if (project) void openSourceLocation(project, row.frame.fqcn, row.frame.file, row.frame.line)
+              },
+            }, row.text)
+          } else {
+            node = h('div', { key, className: 'f10-log-line ' + row.cls }, row.text)
+          }
           logRowCache.set(key, node)
         }
         return node
@@ -1324,9 +1394,10 @@ window.__ModuleLoader__.load({
             dbgTreeKind,
             logSource,
             scanInterval,
+            collapseStacks,
           },
         })
-      }, [expandedMap, listFilter, sidebarCollapsed, errorsOnly, follow, dbgTreeKind, logSource, scanInterval])
+      }, [expandedMap, listFilter, sidebarCollapsed, errorsOnly, follow, dbgTreeKind, logSource, scanInterval, collapseStacks])
 
       // 「断点调试」源码树：恢复展开状态时，为已展开但尚未加载包数据的模块补一次加载
       useEffect(() => {
@@ -2195,6 +2266,28 @@ window.__ModuleLoader__.load({
         return chain
       }
 
+      // 「最近修改」：按文件修改时间列出最近改过的 Java 文件（服务端扫描并缓存 30 秒）
+      async function loadRecentFiles(targetProject = project) {
+        if (!targetProject) return
+        setRecentLoading(true)
+        try {
+          const query = new URLSearchParams({
+            session: sessionId,
+            workspace,
+            project: targetProject.directory,
+            mode: 'recent',
+            limit: '15',
+          })
+          const res = await json('/debug/sources?' + query)
+          if (targetProject.directory !== project?.directory) return
+          setRecentFiles(Array.isArray(res?.files) ? res.files : [])
+        } catch {
+          setRecentFiles([])
+        } finally {
+          setRecentLoading(false)
+        }
+      }
+
       // 树头「定位当前文件」：展开祖先并滚动到当前打开的文件（手动触发，可反复使用）
       async function revealCurrentFileInTree() {
         if (!openSource?.fsPath) return
@@ -2483,8 +2576,62 @@ window.__ModuleLoader__.load({
       // 打包进行中 / 上次成功打包的输出目录：独立于弹窗存在，弹窗关闭后仍保持
       const [pkgRunning, setPkgRunning] = useState(false)
       const [pkgLastOutput, setPkgLastOutput] = useState('')
+      // 轮询后台打包进度失败时的提示（后台任务本身不受影响，避免用户以为打包停了）
+      const [pkgPollError, setPkgPollError] = useState('')
+      // 打包产物 diff：与同文件夹上一次成功打包对比（新增 / 变大变小 / 缺失）
+      const [updatePkgDiff, setUpdatePkgDiff] = useState(null)
+
+      async function openPortPanel() {
+        if (!project) return
+        const ports = [{ port: Number(project.port) || 0, label: '应用端口' }]
+        if (project.framework !== 'frontend') {
+          const dbgPort = Number(debugPortInput || globalDefaultDebugPort || 5005)
+          if (dbgPort && dbgPort !== ports[0].port) ports.push({ port: dbgPort, label: '调试端口' })
+        }
+        const rows = ports.filter(item => item.port).map(item => ({ ...item, loading: true, inUse: false, pid: 0, name: '', error: '' }))
+        setPortRows(rows)
+        setModalMode('ports')
+        for (const row of rows) void queryPortRow(row.port)
+      }
+
+      async function queryPortRow(port) {
+        setPortRows(prev => prev.map(row => row.port === port ? { ...row, loading: true, error: '' } : row))
+        try {
+          const res = await json('/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+            body: JSON.stringify({ action: 'port-usage', session: sessionId, workspace, port }),
+          })
+          const usage = res?.usage || {}
+          setPortRows(prev => prev.map(row => row.port === port
+            ? { ...row, loading: false, inUse: Boolean(usage.inUse), pid: Number(usage.pid) || 0, name: usage.name || '' }
+            : row))
+        } catch (error) {
+          setPortRows(prev => prev.map(row => row.port === port ? { ...row, loading: false, error: error.message } : row))
+        }
+      }
+
+      async function killPortRow(row) {
+        if (!row?.pid) return
+        const label = `${row.name || '未知进程'}（PID ${row.pid}）`
+        if (typeof window !== 'undefined' && typeof window.confirm === 'function'
+          && !window.confirm(`确定结束 ${label}？端口 :${row.port} 会被立即释放。`)) return
+        try {
+          await json('/action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-F10-Action': '1' },
+            body: JSON.stringify({ action: 'kill-port', session: sessionId, workspace, port: row.port, pid: row.pid }),
+          })
+          showToast({ type: 'ok', title: '已结束占用进程', message: `${label} 已结束，端口 :${row.port} 已释放` })
+          void queryPortRow(row.port)
+        } catch (error) {
+          showToast({ type: 'error', title: '结束进程失败', message: error.message })
+        }
+      }
+
 
       async function openLocalFolder(dirPath) {
+
         if (!dirPath) return
         try {
           await json('/action', {
@@ -2503,6 +2650,8 @@ window.__ModuleLoader__.load({
         setUpdatePkgChecked({})
         setUpdatePkgResult('')
         setUpdatePkgLog(null)
+        setPkgPollError('')
+        setUpdatePkgDiff(null)
         setModalError('')
         setModalMode('update-package')
         // 重新打开弹窗时按文件夹找回正在运行/刚完成的打包任务（任务在服务端后台运行，不随弹窗关闭而中断）
@@ -2584,6 +2733,7 @@ window.__ModuleLoader__.load({
           return
         }
         setUpdatePkgLog(null)
+        setUpdatePkgDiff(job.diff || null)
         const jarCount = results.reduce((sum, r) => sum + (r.jars || []).length, 0)
         const firstOutput = results[0]?.outputDir || ''
         setUpdatePkgResult(results.map(r => `${r.project} → ${r.outputDir}`).join('\n'))
@@ -2601,6 +2751,8 @@ window.__ModuleLoader__.load({
         if (!jobId) return
         pkgJobIdRef.current = jobId
         stopPkgPolling()
+        setPkgPollError('')
+        let failures = 0
         const tick = async () => {
           if (pkgJobIdRef.current !== jobId) return
           try {
@@ -2610,6 +2762,8 @@ window.__ModuleLoader__.load({
               body: JSON.stringify({ action: 'package-status', session: sessionId, workspace, jobId }),
             })
             const job = res?.job
+            failures = 0
+            setPkgPollError('')
             if (!job) {
               setPkgRunning(false)
               setModalBusy(false)
@@ -2621,9 +2775,17 @@ window.__ModuleLoader__.load({
             } else {
               pkgJobIdRef.current = ''
             }
-          } catch {
-            // 瞬时失败（例如切换视图期间的连接抖动）不终止任务，继续轮询
-            pkgPollRef.current = setTimeout(() => { void tick() }, 1500)
+          } catch (error) {
+            // 瞬时失败不终止任务，但指数退避并显示提示：无限 1.5 秒重试会让用户分不清
+            // 「打包卡住」和「进度查不到」，也会在服务不可用时持续压满请求
+            failures += 1
+            if (failures >= 8) {
+              setPkgPollError(`进度刷新连续失败 ${failures} 次（${error?.message || '网络异常'}）。后台打包仍在继续，可稍后点「更新打包」重新打开进度`)
+              return
+            }
+            const delayMs = Math.min(1500 * 2 ** (failures - 1), 15000)
+            setPkgPollError(`进度刷新失败（${error?.message || '网络异常'}），${Math.round(delayMs / 1000)} 秒后重试；后台打包不受影响`)
+            pkgPollRef.current = setTimeout(() => { void tick() }, delayMs)
           }
         }
         await tick()
@@ -2650,6 +2812,7 @@ window.__ModuleLoader__.load({
         setModalError('')
         setUpdatePkgResult('')
         setUpdatePkgLog(null)
+        setUpdatePkgDiff(null)
         try {
           const res = await json('/action', {
             method: 'POST',
@@ -2734,6 +2897,7 @@ window.__ModuleLoader__.load({
             ok: check.ok !== false,
             diagnostics: Array.isArray(check.diagnostics) ? check.diagnostics : [],
             partial: check.partial === true,
+            cached: check.cached === true,
             lines: Array.isArray(check.lines) ? check.lines.slice(-20) : [],
             encoding: check.encoding || '',
             error: '',
@@ -2819,7 +2983,7 @@ window.__ModuleLoader__.load({
         if (!errors.length) return null
         return h('div', { className: 'f10-javadiag f10-javadiag--error' },
           h('div', { className: 'f10-javadiag-head' },
-            h('span', null, `预编译发现 ${errors.length} 个错误`),
+            h('span', null, `预编译发现 ${errors.length} 个错误${javaCheck.cached ? '（缓存结果）' : ''}`),
             h('span', { className: 'f10-javadiag-hint' }, '点击行号跳转到对应代码位置')),
           h('div', { className: 'f10-javadiag-list' },
             errors.map((item, index) => h('button', {
@@ -2951,17 +3115,71 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // 启动耗时瀑布：环境校验 → 前置构建/依赖同步 → 拉起进程 → 应用就绪，并与上次对比
+      function renderStartPhases() {
+        const phases = Array.isArray(runtime?.phases) ? runtime.phases : []
+        const last = Array.isArray(runtime?.lastPhases) ? runtime.lastPhases : []
+        const list = phases.length ? phases : last
+        if (!list.length) return null
+        const total = list[list.length - 1]?.ms || 0
+        const previousTotal = phases.length && last.length ? (last[last.length - 1]?.ms || 0) : 0
+        const delta = previousTotal ? total - previousTotal : 0
+        return h('div', { className: 'f10-phases' },
+          h('div', { className: 'f10-phases-head' },
+            h('span', null, `启动耗时 ${(total / 1000).toFixed(1)}s${phases.length ? '' : '（上次）'}`),
+            previousTotal
+              ? h('span', { className: 'f10-phases-diff ' + (delta > 0 ? 'is-slow' : 'is-fast') },
+                `上次 ${(previousTotal / 1000).toFixed(1)}s（${delta > 0 ? '+' : ''}${(delta / 1000).toFixed(1)}s）`)
+              : null),
+          h('div', { className: 'f10-phases-bars' },
+            list.map((item, index) => {
+              const from = index === 0 ? 0 : (list[index - 1].ms || 0)
+              const width = total ? Math.max(2, Math.round(((item.ms - from) / total) * 100)) : 0
+              return h('span', {
+                key: `${item.name}:${index}`,
+                className: 'f10-phase',
+                title: `${item.name}：${((item.ms - from) / 1000).toFixed(2)}s（累计 ${(item.ms / 1000).toFixed(2)}s）`,
+                style: { width: width + '%' },
+              }, item.name)
+            })))
+      }
+
       async function copyDebugForAi() {
         if (!project) return
         const st = debugState || {}
         const loc = st.location
+        const locFile = loc?.sourceFile?.relativePath || ''
+        // 当前暂停点附近的源码片段：优先用编辑器里已打开的内容（未保存的改动也带上）
+        const snippetSource = openSource && !openSource.notFound && !openSource.textOnly
+          ? String(srcDraft || '')
+          : ''
+        const snippetLines = snippetSource ? snippetSource.split('\n') : []
+        const centerLine = Number(loc?.line || 0)
+        let snippet = ''
+        if (snippetLines.length && centerLine > 0) {
+          const from = Math.max(1, centerLine - 12)
+          const to = Math.min(snippetLines.length, centerLine + 12)
+          const width = String(to).length + 1
+          const body = []
+          for (let line = from; line <= to; line++) {
+            const mark = line === centerLine ? '>' : ' '
+            body.push(`${mark} ${String(line).padStart(width, ' ')}| ${snippetLines[line - 1] ?? ''}`)
+          }
+          snippet = body.join('\n')
+        }
+        const logTail = (runtimeLogLines || []).slice(-40).map(line => String(line).slice(0, 300))
         const lines = [
-          `# DSH 调试现场`,
+          '# DSH 调试现场（可直接贴给 AI）',
+          '',
+          '## 运行环境',
           `- 应用: ${project.name} (${frameworkLabels[project.framework] || project.framework})`,
           `- 目录: ${project.directory}`,
-          `- 调试状态: ${st.connected ? (st.paused ? '已在断点暂停' : '已挂载运行中') : '未挂载'}`,
+          `- 状态: ${runtime?.status || 'idle'}${runtime?.active ? `，端口 :${runtime.port || project.port}` : ''}`,
+          runtime?.debug ? `- 调试端口: :${runtime.debugPort || '-'}（${runtime.debugSuspend === false ? '不阻塞启动' : '启动即暂停'}）` : '- 调试端口: 未开启',
+          `- 调试器: ${st.connected ? (st.paused ? '已在断点暂停' : '已挂载运行中') : '未挂载'}`,
           st.thread ? `- 当前线程: ${st.thread}` : '',
-          loc ? `- 暂停位置: ${loc.className}.${loc.method || ''} (${loc.sourceFile?.relativePath || ''}:${loc.line})` : '',
+          loc ? `- 暂停位置: ${loc.className}.${loc.method || ''}${locFile ? ` (${locFile}:${loc.line})` : ` (line ${loc.line})`}` : '',
+          project.maven?.toolchain?.javaHome ? `- JDK: ${project.maven.toolchain.javaHome}` : '',
           '',
           `## 断点列表 (${(st.breakpoints || []).length})`,
           ...(st.breakpoints || []).map(bp => `- ${bp.className}:${bp.line} (${bp.error || (bp.verified ? 'verified' : bp.deferred ? 'deferred' : 'pending')})`),
@@ -2972,13 +3190,15 @@ window.__ModuleLoader__.load({
           `## 局部变量 (locals)`,
           ...(st.locals || []).map(v => `- (${v.group}) ${v.name} = ${v.value}`),
           st.localsWarning ? `- 提示: ${st.localsWarning}` : '',
+          snippet ? `\n## 当前方法源码（第 ${centerLine} 行附近）\n\`\`\`java\n${snippet}\n\`\`\`` : '',
           evalResult ? `\n## 最近求值\n- ${evalResult.expr} => ${evalResult.result}` : '',
-          st.lastThreadDump ? `\n## 最近线程快照 (${st.lastThreadDump.capturedAt || ''})\n\`\`\`\n${String(st.lastThreadDump.output || '').slice(0, 4000)}\n\`\`\`` : '',
+          logTail.length ? `\n## 最近运行日志（${logTail.length} 行）\n\`\`\`\n${logTail.join('\n')}\n\`\`\`` : '',
+          st.lastThreadDump ? `\n## 最近线程快照 (${st.lastThreadDump.capturedAt || ''})\n\`\`\`\n${String(st.lastThreadDump.output || '').slice(0, 2000)}\n\`\`\`` : '',
         ].filter(x => x !== null && x !== undefined)
         const text = lines.join('\n')
         try {
           await navigator.clipboard.writeText(text)
-          showToast({ type: 'ok', title: '调试现场已复制', message: '可直接粘贴到 AI 对话中进行问题定位。' })
+          showToast({ type: 'ok', title: 'AI 上下文已复制', message: '包含调用栈、变量、源码片段与最近日志，可直接粘贴给 AI。' })
         } catch {
           setDebugError('剪贴板写入失败，请手动复制控制台内容')
         }
@@ -3001,17 +3221,31 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (effectiveViewMode !== 'app' || !project || project.framework === 'frontend' || activeTab !== 'debug') return
         let timer
+        let failures = 0
         const controller = new AbortController()
+        const POLL_BASE_MS = 750
+        const POLL_MAX_MS = 8000
         async function pollDebug() {
+          let nextDelay = POLL_BASE_MS
           try {
             // 页面不可见时跳过这次轮询，后台不白白请求
             if (!(typeof document !== 'undefined' && document.hidden)) {
               await loadDebugState(project, controller.signal)
+              if (failures > 0) {
+                failures = 0
+                // 只清掉自己写进去的轮询提示，别覆盖用户操作产生的真实错误
+                setDebugError(prev => (prev.startsWith('调试状态刷新失败') ? '' : prev))
+              }
             }
-          } catch {
-            // ignore transient polling error
+          } catch (error) {
+            // 失败退避：固定 750ms 无限重试会在服务重启/端口不通时一直空转，且界面毫无反馈
+            failures += 1
+            nextDelay = Math.min(POLL_BASE_MS * 2 ** Math.min(failures, 4), POLL_MAX_MS)
+            if (failures >= 3) {
+              setDebugError(`调试状态刷新失败（${error?.message || '网络异常'}），${Math.round(nextDelay / 1000)} 秒后重试`)
+            }
           } finally {
-            if (!controller.signal.aborted) timer = setTimeout(pollDebug, 750)
+            if (!controller.signal.aborted) timer = setTimeout(pollDebug, nextDelay)
           }
         }
         void pollDebug()
@@ -4074,6 +4308,37 @@ window.__ModuleLoader__.load({
             onChange: event => setSourceQuery(event.target.value),
           }))),
       h('div', { className: 'f10-dbg-tree', ref: dbgTreeRef },
+        h('div', { className: 'f10-recent' },
+          h('button', {
+            type: 'button',
+            className: 'f10-dbg-tree-row',
+            title: '按修改时间列出最近改过的 Java 文件（最多 15 个）',
+            onClick: () => {
+              const next = !recentOpen
+              setRecentOpen(next)
+              if (next) void loadRecentFiles()
+            },
+          },
+          h('span', { className: 'f10-dbg-tree-caret', 'data-open': recentOpen ? 'true' : 'false' }, icon('chevron')),
+          icon('file'),
+          h('span', { className: 'f10-dbg-tree-label', style: { fontWeight: 700 } }, '最近修改'),
+          recentOpen && recentFiles.length ? h('span', { className: 'f10-dbg-tree-cnt' }, String(recentFiles.length)) : null),
+          recentOpen ? h('div', { className: 'f10-dbg-tree-group' },
+            recentLoading
+              ? h('div', { className: 'f10-recent-hint' }, '正在扫描…')
+              : recentFiles.length
+                ? recentFiles.map(file => h('button', {
+                  key: file.id,
+                  type: 'button',
+                  className: 'f10-dbg-tree-row f10-recent-row',
+                  title: `${file.moduleName}/${file.relativePath}`,
+                  onClick: () => { void openSourceFile(project, file.moduleName, file.relativePath, 0) },
+                },
+                icon('file'),
+                h('span', { className: 'f10-dbg-tree-label' }, file.className),
+                h('span', { className: 'f10-dbg-tree-sub' },
+                  new Date(file.mtimeMs).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }))))
+                : h('div', { className: 'f10-recent-hint' }, '没有找到 Java 源文件')) : null),
         dbgTreeKind === 'dir'
           ? renderFsTree()
           : (sourceListLoading
@@ -5207,6 +5472,12 @@ window.__ModuleLoader__.load({
                   : null,
                 appActive ? btn('重启', 'restart', appStatus === 'stopping', '', 'restart') : null,
                 appActive ? btn('停止', 'stop', appStatus === 'stopping', 'f10-btn--danger', 'stop') : null,
+                h('button', {
+                  type: 'button',
+                  className: 'f10-btn',
+                  title: '查看端口占用：谁在监听应用端口/调试端口，可一键结束占用进程',
+                  onClick: () => void openPortPanel(),
+                }, icon('db'), '端口'),
                 !showSidebar ? h('button', {
                   type: 'button',
                   className: 'f10-btn',
@@ -5319,6 +5590,7 @@ window.__ModuleLoader__.load({
                   title: '点击切换到「断点调试」页签',
                   onClick: () => setActiveTab('debug'),
                 }, icon('debug'), effectiveDebugSummary?.paused ? `已暂停 :${runtime.debugPort}` : effectiveDebugSummary?.connected ? `已挂载 :${runtime.debugPort}` : `调试端口 :${runtime.debugPort}`) : null)),
+            renderStartPhases(),
 
             runtime?.compileState ? h('div', {
               className: 'f10-notice ' + (
@@ -5464,6 +5736,11 @@ window.__ModuleLoader__.load({
                 h('input', { type: 'checkbox', checked: errorsOnly, onChange: event => setErrorsOnly(event.target.checked) }), '只看错误'),
               h('label', { className: 'f10-toggle' },
                 h('input', { type: 'checkbox', checked: follow, onChange: event => setFollow(event.target.checked) }), '跟随滚动'),
+              h('label', {
+                className: 'f10-toggle',
+                title: '把连续超过 8 行的异常栈折叠成 3 行 + 汇总行；点击日志里的 at 行可直接跳到对应源码',
+              },
+                h('input', { type: 'checkbox', checked: collapseStacks, onChange: event => setCollapseStacks(event.target.checked) }), '堆栈折叠'),
               h('button', {
                 type: 'button', className: 'f10-btn f10-btn--sm', disabled: !logs.length || busy,
                 onClick: () => { void act('clear-logs', { target: isFe ? 'frontend' : 'backend' }) },
@@ -5471,8 +5748,9 @@ window.__ModuleLoader__.load({
               h('button', {
                 type: 'button', className: 'f10-btn f10-btn--sm', disabled: !visibleLogs.length,
                 onClick: async () => {
-                  try { await navigator.clipboard.writeText(visibleLogs.map(row => row.text).join('\n')) }
-                  catch { setActionError('无法写入剪贴板，可以选中日志手动复制。') }
+                  try {
+                    await navigator.clipboard.writeText(visibleLogs.filter(row => row.kind === 'line').map(row => row.text).join('\n'))
+                  } catch { setActionError('无法写入剪贴板，可以选中日志手动复制。') }
                 },
               }, icon('copy'), '复制'),
               h('span', { className: 'f10-count' }, `${visibleLogs.length} / ${logs.length} 行`)),
@@ -5955,6 +6233,43 @@ window.__ModuleLoader__.load({
                   disabled: modalBusy,
                   onClick: () => { void restoreApps(ha.path) },
                 }, '恢复'))) : h('div', { className: 'f10-clean-row', style: { color: 'var(--f10-faint)' } }, '暂无已隐藏的单个应用。')))))
+      } else if (modalMode === 'ports') {
+        modalNode = h('div', {
+          className: 'f10-modal-backdrop',
+          onClick: event => { if (event.target === event.currentTarget) setModalMode('') },
+        },
+        h('div', { className: 'f10-modal', role: 'dialog', 'aria-label': '端口占用' },
+          h('div', { className: 'f10-modal-head' },
+            h('h3', null, '端口占用'),
+            h('button', { type: 'button', className: 'f10-btn f10-btn--sm', onClick: () => setModalMode('') }, icon('close'), '关闭')),
+          h('div', { className: 'f10-modal-body' },
+            portRows.length ? h('div', { className: 'f10-port-list' },
+              portRows.map(row => h('div', { key: String(row.port), className: 'f10-port-row' },
+                h('div', { className: 'f10-port-main' },
+                  h('span', { className: 'f10-port-title' }, `${row.label} :${row.port}`),
+                  row.loading
+                    ? h('span', { className: 'f10-port-state' }, '查询中…')
+                    : row.error
+                      ? h('span', { className: 'f10-port-state is-bad' }, row.error)
+                      : row.inUse
+                        ? h('span', { className: 'f10-port-state is-bad' }, `被占用：${row.name || '未知进程'}（PID ${row.pid}）`)
+                        : h('span', { className: 'f10-port-state is-ok' }, '空闲')),
+                h('div', { className: 'f10-port-actions' },
+                  h('button', {
+                    type: 'button', className: 'f10-btn f10-btn--sm',
+                    disabled: row.loading,
+                    onClick: () => { void queryPortRow(row.port) },
+                  }, icon('refresh'), '刷新'),
+                  row.inUse && row.pid ? h('button', {
+                    type: 'button', className: 'f10-btn f10-btn--sm f10-btn--danger',
+                    title: '强制结束该进程（taskkill /T /F），端口会立即释放',
+                    onClick: () => { void killPortRow(row) },
+                  }, icon('stop'), '结束进程') : null))))
+              : h('div', { className: 'f10-empty' }, '没有需要检查的端口'),
+            h('div', { style: { fontSize: '12px', color: 'var(--f10-faint)', marginTop: '8px' } },
+              '启动时如果端口被占用，插件会自动为调试端口顺延；应用端口被占用则需要先结束占用进程。')),
+          h('div', { className: 'f10-modal-foot' },
+            h('button', { type: 'button', className: 'f10-btn', onClick: () => setModalMode('') }, '关闭'))))
       } else if (modalMode === 'update-package') {
         const pkgItems = updatePkgItems()
         modalNode = h('div', {
@@ -6020,6 +6335,23 @@ window.__ModuleLoader__.load({
                   h('span', { style: { font: '12px Consolas,monospace', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } }, configId))))) : null)))
               : h('div', { style: { padding: '10px', color: 'var(--f10-faint)', fontSize: '12px' } },
                 '当前文件夹没有带依赖模块的 F9 工程。'),
+            pkgPollError ? h('div', { className: 'f10-notice', style: { whiteSpace: 'pre-wrap' } }, pkgPollError) : null,
+            updatePkgDiff ? h('div', { className: 'f10-pkg-diff' },
+              h('div', { className: 'f10-pkg-diff-head' },
+                h('strong', null, `产物对比（本次 ${updatePkgDiff.total || 0} 个）`),
+                updatePkgDiff.previousAt
+                  ? h('span', { style: { color: 'var(--f10-faint)', fontWeight: 400 } },
+                    `与 ${new Date(updatePkgDiff.previousAt).toLocaleString('zh-CN', { hour12: false })} 的上一次打包对比`)
+                  : h('span', { style: { color: 'var(--f10-faint)', fontWeight: 400 } }, '首次打包，暂无可对比的历史')),
+              (updatePkgDiff.added || []).length ? h('div', { className: 'f10-diff-add' },
+                `新增 ${updatePkgDiff.added.length}：` + updatePkgDiff.added.map(item => item.name).join('、')) : null,
+              (updatePkgDiff.changed || []).length ? h('div', { className: 'f10-diff-chg' },
+                `大小变化 ${updatePkgDiff.changed.length}：` + updatePkgDiff.changed
+                  .map(item => `${item.name}（${(item.before / 1024).toFixed(0)}K→${(item.after / 1024).toFixed(0)}K）`).join('、')) : null,
+              (updatePkgDiff.removed || []).length ? h('div', { className: 'f10-diff-del' },
+                `本次缺失 ${updatePkgDiff.removed.length}：` + updatePkgDiff.removed.map(item => item.name).join('、')) : null,
+              !(updatePkgDiff.added || []).length && !(updatePkgDiff.changed || []).length && !(updatePkgDiff.removed || []).length
+                ? h('div', { style: { color: 'var(--f10-faint)' } }, '产物列表与上次完全一致') : null) : null,
             updatePkgResult ? h('div', { className: 'f10-notice f10-notice--info', style: { whiteSpace: 'pre-wrap', display: 'flex', alignItems: 'center', gap: '10px', justifyContent: 'space-between', flexWrap: 'wrap' } },
               h('span', { style: { whiteSpace: 'pre-wrap', minWidth: 0 } }, '已完成：\n' + updatePkgResult),
               pkgLastOutput ? h('button', {

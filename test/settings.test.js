@@ -5,12 +5,44 @@ import { join } from 'node:path'
 import test from 'node:test'
 import {
   createSettingsStore,
+  createSingleFlight,
   detectMachineEnvironment,
   extractJavaHomeFromLauncher,
   inspectEffectiveEnvironment,
   inspectJavaHome,
   validateSettingsBeforeSave,
 } from '../settings.js'
+
+test('createSingleFlight collapses concurrent calls and rate-limits forced refreshes', async () => {
+  let calls = 0
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const run = createSingleFlight(async force => {
+    calls += 1
+    await gate
+    return force
+  }, { minForceIntervalMs: 500 })
+
+  // 并发调用只执行一次，且共享同一个结果
+  const first = run(true)
+  const second = run(false)
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(calls, 1)
+  release()
+  assert.equal(await first, true)
+  assert.equal(await second, true)
+
+  // 最小间隔内的强制刷新被降级（避免前端反复点刷新把机器探测打满）
+  assert.equal(await run(true), false)
+
+  // 间隔过后恢复真正的强制刷新
+  await new Promise(resolve => setTimeout(resolve, 550))
+  assert.equal(await run(true), true)
+
+  // 保存配置后可重置间隔，让下一次 inspect 立即重探测
+  run.reset()
+  assert.equal(await run(true), true)
+})
 
 test('discovers tools and a matching JRebel agent from a relocated Windows installation', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-settings-portable-'))

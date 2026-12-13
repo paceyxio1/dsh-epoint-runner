@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { buildContainerEnv, buildFrontendArguments, buildMavenEnv, createRunner, patchWarRebelXml, resolveDeployContainer, resolveJrebelJvmOption } from '../runner.js'
+import { buildContainerEnv, buildFrontendArguments, buildMavenEnv, createRunner, inspectPortUsage, killPortProcess, parseNetstatListeningPid, parseTasklistName, patchWarRebelXml, resolveDeployContainer, resolveJrebelJvmOption } from '../runner.js'
 
 const f9Toolchain = {
   javaHome: 'D:\\jdk8',
@@ -2373,6 +2373,8 @@ test('checkJavaFile reuses the on-disk dependency classpath cache after a restar
     await first.runner.dispose()
 
     // 模拟 DSH 重启：新 runner 没有内存缓存，但磁盘缓存应当命中，不再起 Maven
+    // （改一下源文件 mtime 让「预编译诊断缓存」失效，否则连 javac 都不会跑）
+    await writeFile(sourceFile, 'package standard;\npublic class Disk { int a = 1; }\n', 'utf8')
     const secondCommands = []
     const second = fixture(options(makeSpawn(secondCommands)))
     await second.runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
@@ -2563,5 +2565,213 @@ test('status exposes an incrementing rev so the poller can skip unchanged render
   assert.ok(after.rev > before.rev, `${after.rev} 应大于 ${before.rev}`)
   assert.ok(after.logs?.length === undefined)
   // 日志内容变化必须推进版本号（用户清空日志时也一样，否则前端会一直显示旧内容）
+  await runner.dispose()
+})
+
+test('parseNetstatListeningPid / parseTasklistName pick the listening owner', () => {
+  const netstat = [
+    '  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       1044',
+    '  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       4321',
+    '  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       4321',
+    '  TCP    0.0.0.0:8080           0.0.0.0:0              ESTABLISHED     9999',
+    '  TCP    [::]:8080              [::]:0                 LISTENING       4321',
+  ].join('\r\n')
+  assert.equal(parseNetstatListeningPid(netstat, 8080), 4321)
+  assert.equal(parseNetstatListeningPid(netstat, 8081), 0)
+  assert.equal(parseNetstatListeningPid(netstat, 0), 0)
+  assert.equal(parseNetstatListeningPid('', 8080), 0)
+  assert.equal(parseTasklistName('"java.exe","4321","Console","1","120,000 K"\r\n'), 'java.exe')
+  assert.equal(parseTasklistName('信息: 没有运行的任务匹配指定标准。\r\n'), '')
+})
+
+test('inspectPortUsage and killPortProcess use netstat/tasklist/taskkill without touching real processes', async t => {
+  if (process.platform !== 'win32') {
+    t.skip('仅 Windows')
+    return
+  }
+  const calls = []
+  const fakeExec = async (cmd, args) => {
+    calls.push([cmd, ...args])
+    if (cmd === 'netstat.exe') {
+      return { stdout: '  TCP    0.0.0.0:8080           0.0.0.0:0              LISTENING       4321\r\n' }
+    }
+    if (cmd === 'tasklist.exe') {
+      return { stdout: '"java.exe","4321","Console","1","120,000 K"\r\n' }
+    }
+    return { stdout: '' }
+  }
+  const busy = await inspectPortUsage(8080, { exec: fakeExec })
+  assert.deepEqual(busy, { port: 8080, inUse: true, pid: 4321, name: 'java.exe' })
+
+  const idle = await inspectPortUsage(9090, { exec: fakeExec })
+  assert.deepEqual(idle, { port: 9090, inUse: false, pid: 0, name: '' })
+
+  await assert.rejects(() => inspectPortUsage(0, { exec: fakeExec }), /端口号无效/)
+  await assert.rejects(() => killPortProcess(process.pid, { exec: fakeExec }), /不能结束 DSH 自身/)
+
+  calls.length = 0
+  const killed = await killPortProcess(4321, { exec: fakeExec })
+  assert.deepEqual(killed, { pid: 4321, killed: true })
+  assert.ok(calls.some(([cmd, ...args]) => cmd === 'taskkill.exe' && args.includes('4321')))
+})
+
+test('precompile diagnostics are cached on disk and reused while the file is unchanged', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-javacheck-cache-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    await mkdir(join(modDir, 'target', 'classes'), { recursive: true })
+    const relPath = 'standard/Cached.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Cached.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, 'package standard;\npublic class Cached { int a = 1; }\n', 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    let javacRuns = 0
+    const { runner } = fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar', 'utf8')
+          setImmediate(() => child.exit(0))
+          return child
+        }
+        if (spec.argv.some(arg => /javac\.exe$/i.test(String(arg)))) javacRuns += 1
+        setImmediate(() => child.exit(0))
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+    const first = await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(first.ok, true)
+    assert.equal(first.cached, undefined)
+    assert.equal(javacRuns, 1)
+
+    // 文件没改：直接命中磁盘缓存，不再起 javac
+    const second = await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(second.ok, true)
+    assert.equal(second.cached, true)
+    assert.equal(javacRuns, 1)
+
+    // 文件改过（mtime/size 变化）：缓存失效，重新编译
+    await writeFile(sourceFile, 'package standard;\npublic class Cached { int a = 2; }\n', 'utf8')
+    await runner.checkJavaFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    assert.equal(javacRuns, 2)
+    await runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('single-file compile stages output and only replaces target/classes on success', async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-f10-compile-stage-'))
+  try {
+    const warDir = join(base, 'EpointBid_JingJia')
+    const modDir = join(base, 'jingjiatest.action')
+    const classesDir = join(modDir, 'target', 'classes')
+    await mkdir(join(classesDir, 'standard'), { recursive: true })
+    // 旧版本产物：失败时必须原样保留
+    await writeFile(join(classesDir, 'standard', 'Old.class'), 'old', 'utf8')
+    const relPath = 'standard/Staged.java'
+    const sourceFile = join(modDir, 'src', 'main', 'java', 'standard', 'Staged.java')
+    await mkdir(join(modDir, 'src', 'main', 'java', 'standard'), { recursive: true })
+    await writeFile(sourceFile, 'package standard;\npublic class Staged { }\n', 'utf8')
+    const mainProject = {
+      framework: 'f9',
+      directory: warDir,
+      name: 'EpointBid_JingJia',
+      maven: {
+        toolchain: { ...f9Toolchain },
+        relatedModules: [{ name: 'jingjiatest.action', artifactId: 'jingjiatest.action', packaging: 'jar', directory: modDir }],
+      },
+    }
+    const makeRunner = failCompile => fixture({
+      checkMavenLauncher: async () => {},
+      checkJavaHome: async () => {},
+      checkFileExists: async () => {},
+      async spawnTerminal(spec) {
+        const output = new PassThrough()
+        let exit
+        const done = new Promise(resolve => { exit = resolve })
+        const child = {
+          output, done, signals: 0, forced: 0,
+          exit(exitCode) { output.end(); exit({ exitCode }) },
+          async signalForeground() { child.exit(130) },
+          async terminate() { child.exit(1) },
+        }
+        const cpArg = spec.argv.find(arg => String(arg).startsWith('-Dmdep.outputFile='))
+        if (cpArg) {
+          await writeFile(cpArg.slice('-Dmdep.outputFile='.length), 'D:/.m2/repo/com/epoint/frame.jar', 'utf8')
+          setImmediate(() => child.exit(0))
+          return child
+        }
+        const outDir = spec.argv[spec.argv.indexOf('-d') + 1] || ''
+        await mkdir(join(outDir, 'standard'), { recursive: true })
+        // 模拟 javac 先写出 class 再报错：直接编进 target/classes 时这种半成品会留在里面
+        await writeFile(join(outDir, 'standard', 'Staged.class'), 'compiled', 'utf8')
+        setImmediate(() => {
+          if (failCompile) output.write(`${sourceFile}:3: error: cannot find symbol\n`)
+          child.exit(failCompile ? 1 : 0)
+        })
+        return child
+      },
+      async getEnvironment() {
+        return { effective: { f9: { external: { containerType: '', containerHome: '', startScript: '', deployDir: '' } }, defaults: { debugPort: 5005 } } }
+      },
+    })
+
+    const failed = makeRunner(true)
+    await assert.rejects(
+      () => failed.runner.compileSingleFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath }),
+      /javac 编译失败/,
+    )
+    // 失败：新的半成品不能进 target/classes，旧 class 必须还在
+    await assert.rejects(() => stat(join(classesDir, 'standard', 'Staged.class')), /ENOENT/)
+    assert.equal(await readFile(join(classesDir, 'standard', 'Old.class'), 'utf8'), 'old')
+    await failed.runner.dispose()
+
+    const ok = makeRunner(false)
+    await ok.runner.compileSingleFile(mainProject, { moduleName: 'jingjiatest.action', relativePath: relPath })
+    // 成功：产物一次性覆盖进去，旧 class 也不受影响
+    assert.equal(await readFile(join(classesDir, 'standard', 'Staged.class'), 'utf8'), 'compiled')
+    assert.equal(await readFile(join(classesDir, 'standard', 'Old.class'), 'utf8'), 'old')
+    await ok.runner.dispose()
+  } finally {
+    await rm(base, { recursive: true, force: true })
+  }
+})
+
+test('start records phase timings for the startup waterfall', async () => {
+  const { runner } = fixture()
+  await runner.start(project)
+  const status = runner.status(project.directory)
+  assert.ok(Array.isArray(status.phases), JSON.stringify(status.phases))
+  assert.ok(status.phases.some(phase => phase.name === '环境校验'))
+  assert.ok(status.phases.some(phase => phase.name === '拉起进程'))
+  assert.ok(status.phases.every(phase => Number.isFinite(phase.ms)))
+  // 阶段耗时必须是递增的累计值
+  const ms = status.phases.map(phase => phase.ms)
+  for (let index = 1; index < ms.length; index++) assert.ok(ms[index] >= ms[index - 1])
   await runner.dispose()
 })

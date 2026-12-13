@@ -840,7 +840,33 @@ export async function validateSettingsBeforeSave(nextSettings, { env = process.e
   return norm
 }
 
-export function createSettingsStore({ filePath = DEFAULT_SETTINGS_FILE, env = process.env } = {}) {
+/**
+ * 并发合并的异步执行器：同一时刻只跑一次 fn，并发调用共享同一个 Promise。
+ * force 请求在最小间隔内会降级为普通调用，避免前端反复点「刷新」或轮询把
+ * 机器环境探测（扫 Program Files、逐个执行 java -version）打满。
+ * @param fn - 实际执行体，入参为（可能被降级的）force 标记
+ * @param options.minForceIntervalMs - 强制刷新允许的最小间隔，0 表示不限制
+ * @returns 返回 (force) => Promise 的函数
+ */
+export function createSingleFlight(fn, { minForceIntervalMs = 0 } = {}) {
+  let inflight = null
+  let lastForcedAt = 0
+  function run(forceRefresh = false) {
+    if (inflight) return inflight
+    const now = Date.now()
+    const force = Boolean(forceRefresh) && (!minForceIntervalMs || now - lastForcedAt >= minForceIntervalMs)
+    if (force) lastForcedAt = now
+    inflight = Promise.resolve()
+      .then(() => fn(force))
+      .finally(() => { inflight = null })
+    return inflight
+  }
+  /** 清掉强制刷新间隔计时（保存配置后需要立刻重新探测） */
+  run.reset = () => { lastForcedAt = 0 }
+  return run
+}
+
+export function createSettingsStore({ filePath = DEFAULT_SETTINGS_FILE, env = process.env, forceMinIntervalMs = 3000 } = {}) {
   let cache = null
 
   async function load() {
@@ -859,14 +885,22 @@ export function createSettingsStore({ filePath = DEFAULT_SETTINGS_FILE, env = pr
       ? await validateSettingsBeforeSave(nextSettings, { env })
       : normalizeSettings(nextSettings)
     cache = normalized
+    // 刚保存的配置必须立刻生效：重置强制刷新间隔，让下一次 inspect 真正重探测
+    runInspect.reset?.()
     await mkdir(dirname(filePath), { recursive: true })
     await writeFile(filePath, JSON.stringify(normalized, null, 2), 'utf8')
     return normalized
   }
 
-  async function inspect({ forceRefresh = false } = {}) {
+  // 机器环境探测很贵（扫安装目录 + 逐个执行 java -version）：/state、扫描、配置页会并发请求，
+  // 统一走 single-flight，并限制强制刷新的最小间隔
+  const runInspect = createSingleFlight(async force => {
     const settings = await load()
-    return inspectEffectiveEnvironment(settings, { forceRefresh, env })
+    return inspectEffectiveEnvironment(settings, { forceRefresh: force, env })
+  }, { minForceIntervalMs: forceMinIntervalMs })
+
+  async function inspect({ forceRefresh = false } = {}) {
+    return runInspect(forceRefresh)
   }
 
   function clearCache() {

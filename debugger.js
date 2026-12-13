@@ -146,7 +146,65 @@ export function extractPrimaryFqcn(sourceText, fallbackRelativePath = '') {
   }
 }
 
+const RECENT_FILES_TTL_MS = 30_000
+const recentFilesCache = new Map()
+const RECENT_WALK_LIMIT = 8000
+
+/**
+ * 最近修改的 Java 源文件（按 mtime 倒序）：用于源码面板的「最近修改」入口。
+ * 会遍历各模块源码根，但限制总访问节点数与结果数，并缓存 30 秒，避免每次面板渲染都扫盘。
+ * @param project - 工程对象
+ * @param limit - 返回条数
+ * @returns 文件列表（含模块、相对路径、mtime）
+ */
+export async function listRecentFiles(project, limit = 20) {
+  const max = Math.max(1, Math.min(Number(limit) || 20, 50))
+  const key = project?.directory
+  if (!key) return []
+  const cached = recentFilesCache.get(key)
+  if (cached && Date.now() - cached.at < RECENT_FILES_TTL_MS) return cached.files.slice(0, max)
+
+  const roots = await collectSourceRoots(project)
+  const files = []
+  let visited = 0
+  for (const rootInfo of roots) {
+    if (visited >= RECENT_WALK_LIMIT) break
+    const stack = [rootInfo.sourceRoot]
+    while (stack.length && visited < RECENT_WALK_LIMIT) {
+      const dir = stack.pop()
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+      for (const entry of entries) {
+        if (visited >= RECENT_WALK_LIMIT) break
+        visited++
+        if (entry.name.startsWith('.')) continue
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) {
+          if (!/^(?:node_modules|target|build|dist|out)$/i.test(entry.name)) stack.push(full)
+          continue
+        }
+        if (!entry.isFile() || !entry.name.endsWith('.java')) continue
+        const info = await stat(full).catch(() => null)
+        if (!info) continue
+        const relPath = relative(rootInfo.sourceRoot, full).replace(/\\/g, '/')
+        files.push({
+          id: `${rootInfo.moduleName}::${relPath}`,
+          moduleName: rootInfo.moduleName,
+          relativePath: relPath,
+          className: entry.name.slice(0, -'.java'.length),
+          mtimeMs: info.mtimeMs,
+          size: info.size,
+        })
+      }
+    }
+  }
+  files.sort((left, right) => right.mtimeMs - left.mtimeMs)
+  const top = files.slice(0, 60)
+  recentFilesCache.set(key, { at: Date.now(), files: top })
+  return top.slice(0, max)
+}
+
 export async function listSourceFiles(project, query = '') {
+
   const roots = await collectSourceRoots(project)
   const needle = String(query || '').trim().toLowerCase()
   const items = []
@@ -986,6 +1044,7 @@ export function createDebuggerManager({
   execFileFn = execFileAsync,
   execSyncFn = defaultRunExec,
   getEnvironment = null,
+  commandTimeoutMs = CMD_TIMEOUT_MS,
 } = {}) {
   const sessions = new Map()
   let closed = false
@@ -1081,7 +1140,7 @@ export function createDebuggerManager({
     }
   }
 
-  function sendCommand(session, command, timeoutMs = CMD_TIMEOUT_MS) {
+  function sendCommand(session, command, timeoutMs = commandTimeoutMs) {
     const job = session.queue.then(() => new Promise((resolve, reject) => {
       if (!session.proc || (!session.connected && !session.attaching)) {
         reject(new Error('调试器未连接'))
@@ -1093,7 +1152,11 @@ export function createDebuggerManager({
         if (settled) return
         settled = true
         if (session.pendingWaiter === waiter) session.pendingWaiter = null
-        resolve(collected)
+        // 超时不能当成功：jdb 卡住时把半截输出当结果，会让断点/求值显示成"已生效/有输出"
+        const timeoutError = new Error(`调试器无响应（超过 ${Math.round(timeoutMs / 1000)} 秒未返回）`)
+        timeoutError.code = 'JDB_TIMEOUT'
+        timeoutError.partial = collected
+        reject(timeoutError)
       }, timeoutMs)
 
       const waiter = {
@@ -1217,7 +1280,16 @@ export function createDebuggerManager({
     if (!session.connected || session.proc !== proc || session.breakpoints.get(bp.id) !== bp) return
     Object.assign(bp, { targetClassName, verified: false, deferred: false, error: '' })
 
-    const out = await sendCommand(session, `stop at ${targetClassName}:${bp.line}`)
+    let out = ''
+    try {
+      out = await sendCommand(session, `stop at ${targetClassName}:${bp.line}`)
+    } catch (error) {
+      if (error?.code === 'JDB_TIMEOUT') {
+        bp.error = '调试器无响应，断点未确认生效（可重新连接调试器后再试）'
+        return
+      }
+      throw error
+    }
     if (!bp.verified && !bp.deferred && !bp.error && /Unable|Invalid|No code|cannot/i.test(out)) {
       bp.error = out.trim().split(/\r?\n/)[0] || '断点设置失败'
     }
@@ -1487,7 +1559,11 @@ export function createDebuggerManager({
       session.locals = []
       session.localsWarning = ''
     }
-    await sendCommand(session, cmd)
+    await sendCommand(session, cmd).catch(error => {
+      // 单步/继续超时：明确告诉用户调试器没响应，而不是把半截输出当成功
+      if (error?.code === 'JDB_TIMEOUT') throw new Error('调试器无响应，请稍后重试或重新连接调试器')
+      throw error
+    })
     if (kind !== 'cont') {
       // 若 step 事件稍后一行才到达，给一个短窗口等待刷新
       if (!session.paused) {
@@ -1510,7 +1586,11 @@ export function createDebuggerManager({
     }
     if (cleanExpr.length > 300) throw new Error('表达式过长')
 
-    const out = await sendCommand(session, `print ${cleanExpr}`)
+    const out = await sendCommand(session, `print ${cleanExpr}`).catch(error => {
+      // 求值超时不能返回空串冒充「无输出」，否则用户以为表达式真的没值
+      if (error?.code === 'JDB_TIMEOUT') throw new Error('调试器无响应，表达式未能求值，请稍后重试')
+      throw error
+    })
     const cleaned = out.trim()
     return {
       expr: cleanExpr,

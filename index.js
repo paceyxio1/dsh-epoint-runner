@@ -13,13 +13,14 @@ import {
   writeConfigFile,
 } from './config.js'
 import { computeFolderGroups, discoverProjects, inspectProject } from './project.js'
-import { createRunner } from './runner.js'
+import { createRunner, inspectPortUsage, killPortProcess } from './runner.js'
 import { createSettingsStore } from './settings.js'
 import { createUpdateChecker } from './update.js'
 import {
   createDebuggerManager,
   findSourceForLocation,
   listFsDir,
+  listRecentFiles,
   listSourceFiles,
   listSourceTree,
   readProjectFile,
@@ -56,6 +57,32 @@ function normDirKey(dirPath) {
  */
 async function scopeRootOf(dirPath) {
   return realpath(dirPath).catch(() => dirPath)
+}
+
+/**
+ * 对比两次打包产物：新增 / 大小变化 / 缺失，避免「以为打了但没打进去」。
+ * @param previous - 上次产物列表 [{ name, size, kind }]
+ * @param current - 本次产物列表
+ * @returns { added, changed, removed }
+ */
+export function diffArtifacts(previous, current) {
+  const before = new Map((previous || []).map(item => [item.name, item]))
+  const seen = new Set()
+  const added = []
+  const changed = []
+  for (const item of current || []) {
+    seen.add(item.name)
+    const old = before.get(item.name)
+    if (!old) {
+      added.push({ name: item.name, size: item.size || 0, kind: item.kind || 'jar' })
+    } else if (Number(old.size) !== Number(item.size)) {
+      changed.push({ name: item.name, kind: item.kind || 'jar', before: Number(old.size) || 0, after: Number(item.size) || 0 })
+    }
+  }
+  const removed = (previous || [])
+    .filter(item => !seen.has(item.name))
+    .map(item => ({ name: item.name, size: item.size || 0, kind: item.kind || 'jar' }))
+  return { added, changed, removed }
 }
 
 function uniquePaths(list) {
@@ -466,6 +493,8 @@ export function apply(ctx, options = {}) {
   // ——— 更新打包后台任务：与请求生命周期解耦，切换视图/关闭弹窗都不会中断构建 ———
   const packageJobs = new Map()
   const PACKAGE_JOB_KEEP = 20
+  // 各文件夹上次成功打包的产物清单（用于本次打包完成后做 diff）
+  const packageArtifactsHistory = new Map()
 
   function publicPackageJob(job) {
     return {
@@ -479,6 +508,7 @@ export function apply(ctx, options = {}) {
       logTail: job.logTail,
       logFile: job.logFile,
       progress: job.progress,
+      diff: job.diff || null,
     }
   }
 
@@ -519,6 +549,7 @@ export function apply(ctx, options = {}) {
     }
 
     void (async () => {
+      const collected = []
       try {
         for (let index = 0; index < items.length; index++) {
           const item = items[index]
@@ -529,6 +560,7 @@ export function apply(ctx, options = {}) {
             configs: item.configs,
           })
           job.results.push({ project: item.project?.name || '', ...result })
+          if (Array.isArray(result?.artifacts)) collected.push(...result.artifacts)
           if (result?.ok === false) {
             job.status = 'failed'
             job.error = result.error || '打包失败'
@@ -544,6 +576,17 @@ export function apply(ctx, options = {}) {
       } finally {
         job.finishedAt = Date.now()
         job.progress = { index: job.progress.total, total: job.progress.total, project: '' }
+        // 打包成功时对比同文件夹上一次的产物，提示新增/变化/缺失，避免漏打包
+        if (job.status === 'done' && collected.length) {
+          const key = String(job.folderPath || '').toLowerCase()
+          const previous = packageArtifactsHistory.get(key)
+          job.diff = {
+            ...diffArtifacts(previous?.artifacts || [], collected),
+            previousAt: previous?.at || 0,
+            total: collected.length,
+          }
+          packageArtifactsHistory.set(key, { at: job.finishedAt, artifacts: collected })
+        }
       }
     })()
     return job
@@ -738,6 +781,26 @@ export function apply(ctx, options = {}) {
         : process.platform === 'darwin' ? 'open' : 'xdg-open'
       spawn(command, [dirPath], { detached: true, stdio: 'ignore' }).unref()
       return json({ opened: dirPath })
+    }
+
+    if (body?.action === 'port-usage') {
+      // 端口占用排查：什么程序占着 8080/5005（只看不杀）
+      const port = Number(body.port)
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return json({ error: '端口号无效' }, 400)
+      return json({ usage: await inspectPortUsage(port) })
+    }
+
+    if (body?.action === 'kill-port') {
+      // 结束占用进程：必须带上端口，服务端重新查询一次占用者，防止前端传任意 PID 变成「万能杀进程」
+      const port = Number(body.port)
+      const pid = Number(body.pid)
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return json({ error: '端口号无效' }, 400)
+      if (!Number.isInteger(pid) || pid <= 0) return json({ error: '进程号无效' }, 400)
+      const usage = await inspectPortUsage(port)
+      if (!usage.inUse) return json({ error: `端口 ${port} 当前已空闲` }, 409)
+      if (usage.pid !== pid) return json({ error: `端口 ${port} 的占用进程已变化（现为 ${usage.pid}），请刷新后重试` }, 409)
+      const killed = await killPortProcess(pid)
+      return json({ killed, usage })
     }
 
     if (body?.action === 'update-package') {
@@ -1181,6 +1244,10 @@ export function apply(ctx, options = {}) {
     }
     if (query.get('mode') === 'tree') {
       return json(await listSourceTree(found.project, moduleName))
+    }
+    if (query.get('mode') === 'recent') {
+      // 「最近修改」入口：按 mtime 倒序列出最近改过的 Java 源文件
+      return json({ files: await listRecentFiles(found.project, Number(query.get('limit') || 20)) })
     }
     if (query.get('mode') === 'fs') {
       return json(await listFsDir(found.project, query.get('dir') || ''))

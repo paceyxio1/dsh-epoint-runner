@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { apply } from '../index.js'
+import { apply, diffArtifacts } from '../index.js'
 
 async function setup(t, extraWorkspaces = []) {
   // Windows 上 mkdtemp 返回 8.3 短路径，服务端会 realpath 成长路径，这里统一用真实路径
@@ -866,4 +866,31 @@ test('/state carries a stable content revision so the poller can skip unchanged 
   // 选中的工程变了，指纹要跟着变
   const other = await (await state(new Request('http://localhost/api/f10-runner/state?project=C%3A%5Cnone'))).json()
   assert.equal(other.selected, first.selected)
+})
+
+test('diffArtifacts reports added, resized and missing package outputs', () => {
+  const previous = [
+    { name: 'jingjia.action.jar', size: 1000, kind: 'jar' },
+    { name: 'jingjia.bizlogic.jar', size: 2000, kind: 'jar' },
+    { name: 'application.properties', size: 300, kind: 'config' },
+  ]
+  const current = [
+    { name: 'jingjia.action.jar', size: 1000, kind: 'jar' },
+    { name: 'jingjia.bizlogic.jar', size: 2500, kind: 'jar' },
+    { name: 'jingjia.web.jar', size: 800, kind: 'jar' },
+  ]
+  const diff = diffArtifacts(previous, current)
+  assert.deepEqual(diff.added.map(item => item.name), ['jingjia.web.jar'])
+  assert.deepEqual(diff.changed.map(item => item.name), ['jingjia.bizlogic.jar'])
+  assert.equal(diff.changed[0].before, 2000)
+  assert.equal(diff.changed[0].after, 2500)
+  assert.deepEqual(diff.removed.map(item => item.name), ['application.properties'])
+  // 首次打包：没有历史，全部算新增
+  const first = diffArtifacts([], current)
+  assert.equal(first.added.length, 3)
+  assert.equal(first.changed.length, 0)
+  assert.equal(first.removed.length, 0)
+  // 完全一致时不产生任何差异
+  const same = diffArtifacts(current, current)
+  assert.equal(same.added.length + same.changed.length + same.removed.length, 0)
 })
