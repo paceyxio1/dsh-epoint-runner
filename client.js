@@ -358,7 +358,9 @@ window.__ModuleLoader__.load({
       '.f10-dbg-tree-cnt{font:10.5px Consolas,monospace;color:var(--f10-faint);flex:none}',
       '.f10-dbg-tree-c{width:14px;height:14px;border-radius:50%;display:inline-grid;place-items:center;font:700 9.5px Consolas,monospace;background:color-mix(in srgb,var(--f10-info) 15%,transparent);color:var(--f10-info);border:1px solid color-mix(in srgb,var(--f10-info) 35%,transparent);flex:none}',
       '.f10-dbg-tree-bp{width:6px;height:6px;border-radius:50%;background:var(--f10-bad);flex:none}',
-      '.f10-dbg-code{flex:1 1 auto;min-height:0;overflow:auto;background:var(--f10-code-bg);color:var(--f10-code-ink);font:12.5px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei",monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;padding:6px 0}',
+      // tab-size 必须与 edit 层 textarea 一致（都为 4）：textarea 的选区、光标位置都按它自己的
+      // 制表宽度换算，两层的 tab 宽度不同时，Tab 缩进的文件框选会出现「高亮错位、只盖住缩进」的现象
+      '.f10-dbg-code{flex:1 1 auto;min-height:0;overflow:auto;background:var(--f10-code-bg);color:var(--f10-code-ink);font:12.5px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei",monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;padding:6px 0;tab-size:4}',
       '.f10-dbg-line{display:flex;align-items:stretch;min-height:20px;padding:0 12px 0 0;border-left:3px solid transparent;min-width:max-content}',
       '.f10-dbg-line:hover{background:color-mix(in srgb,var(--f10-accent) 8%,transparent)}',
       '.f10-dbg-line--bp{background:color-mix(in srgb,var(--f10-bad) 11%,transparent)}',
@@ -394,7 +396,7 @@ window.__ModuleLoader__.load({
       '.f10-dbg-line--paused .f10-dbg-gutter{background:var(--f10-code-gutter-paused);color:var(--f10-log-wrn);font-weight:700}',
       '.f10-dbg-bp-dot{width:8px;height:8px;border-radius:50%;background:transparent;flex:none}',
       '.f10-dbg-line--bp .f10-dbg-bp-dot{background:var(--f10-bad);box-shadow:0 0 0 2px color-mix(in srgb,var(--f10-bad) 25%,transparent)}',
-      '.f10-dbg-src{flex:1 1 auto;padding-left:12px;white-space:pre;overflow-wrap:normal}',
+      '.f10-dbg-src{flex:1 1 auto;padding-left:12px;white-space:pre;overflow-wrap:normal;tab-size:4}',
       '.f10-j-kw{color:var(--f10-j-kw);font-weight:600}',
       '.f10-j-ann{color:var(--f10-j-ann)}',
       '.f10-j-str{color:var(--f10-j-str)}',
