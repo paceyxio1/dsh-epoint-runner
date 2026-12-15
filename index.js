@@ -15,6 +15,7 @@ import {
 import { computeFolderGroups, discoverProjects, inspectProject } from './project.js'
 import { createRunner, inspectPortUsage, killPortProcess } from './runner.js'
 import { createSettingsStore } from './settings.js'
+import { registerEpointTools } from './tools.js'
 import { createUpdateChecker } from './update.js'
 import {
   createDebuggerManager,
@@ -33,7 +34,7 @@ import {
 } from './debugger.js'
 
 export const name = '@local/dsh-f10-runner'
-export const inject = ['connection', 'sessions', 'subprocess', 'workspaceRegistry']
+export const inject = ['connection', 'sessions', 'subprocess', 'workspaceRegistry', 'tools']
 
 const API = '/api/f10-runner'
 // 工程扫描缓存：前端轮询时不再每 30 秒递归重扫整个工作区（逐目录 realpath + 读 pom.xml）。
@@ -738,6 +739,128 @@ export function apply(ctx, options = {}) {
     return json({ ...payload, rev: stateRevision(payload) })
   })
 
+  /**
+   * 执行一个工程的启动 / 停止 / 重启等「服务操作」。
+   * 面板的 POST /action 与 AI 的 epoint_service 工具共用这一份实现，避免两边行为漂移
+   * （例如停止时忘记 detach 调试器、restart 没沿用上次参数）。
+   * 成功返回 undefined；校验失败抛出带 status=400 的 Error，由路由 / 工具统一转成错误响应。
+   */
+  async function applyProjectServiceAction(project, body) {
+    const fail = (message, status = 400) => {
+      const error = new Error(message)
+      error.status = status
+      return error
+    }
+    if (process.platform !== 'win32') throw fail('当前启动脚本适用于 Windows')
+    const isFirstClassFrontend = project.framework === 'frontend'
+    const target = isFirstClassFrontend ? 'frontend' : (body.target === 'frontend' ? 'frontend' : 'backend')
+
+    if (isFirstClassFrontend) {
+      if (body.action === 'start') {
+        await runner.start(project, { port: body.port })
+      } else if (body.action === 'stop') {
+        await runner.stop(project.directory)
+      } else if (body.action === 'restart') {
+        await runner.restart(project, { port: body.port })
+      } else if (body.action === 'install') {
+        await runner.installFrontendDeps(project)
+        invalidateCache(project.directory)
+      } else {
+        throw fail('不支持的前端操作')
+      }
+    } else if (target === 'frontend') {
+      if (body.action === 'start') {
+        await runner.startFrontend(project, { port: body.port })
+      } else if (body.action === 'stop') {
+        await runner.stopFrontend(project.directory)
+      } else if (body.action === 'restart') {
+        await runner.restartFrontend(project)
+      } else if (body.action === 'install') {
+        await runner.installFrontendDeps(project)
+        invalidateCache(project.directory)
+      } else {
+        throw fail('不支持的前端操作')
+      }
+    } else if (body.action === 'run-main') {
+      if (typeof body.mainClass !== 'string' || !/^[\w.$]+$/.test(body.mainClass.trim())) {
+        throw fail('请提供合法的主类全名（如 com.epoint.xxx.JingJiaTestTool）')
+      }
+      await runner.startMain(project, {
+        mainClass: body.mainClass.trim(),
+        debug: body.debug !== false,
+        debugSuspend: body.debugSuspend,
+        jrebel: body.jrebel !== false,
+        syncModules: body.syncModules,
+        javaHome: body.javaHome,
+        mavenBin: body.mavenBin,
+        mavenSettings: body.mavenSettings,
+        jrebelJar: body.jrebelJar,
+        workingDir: body.workingDir,
+        programArgs: body.programArgs,
+      })
+    } else if (body.action === 'stop-main') {
+      // main 调试进程独立启停：指定 mainClass 只停该类，不指定则停全部 main 进程；不影响 war 工程
+      const mainClass = typeof body.mainClass === 'string' ? body.mainClass.trim() : ''
+      await debuggerManager.detach(project.directory)
+      await runner.stopMain(project.directory, mainClass)
+    } else if (body.action === 'start' || body.action === 'debug') {
+      if (typeof body.profile !== 'string') throw fail('依赖配置无效')
+      const wantDebug = body.action === 'debug' || Boolean(body.debug)
+      const wantSuspend = typeof body.debugSuspend === 'boolean' ? body.debugSuspend : body.action === 'debug'
+      await runner.start(project, {
+        profile: body.profile,
+        debug: wantDebug,
+        debugPort: body.debugPort,
+        debugSuspend: wantSuspend,
+        syncModules: body.syncModules,
+        jrebel: Boolean(body.jrebel),
+        gradleLauncher: body.gradleLauncher,
+        javaHome: body.javaHome,
+        mavenBin: body.mavenBin,
+        mavenSettings: body.mavenSettings,
+        jrebelJar: body.jrebelJar,
+        containerType: body.containerType,
+        containerHome: body.containerHome,
+        startScript: body.startScript,
+        deployDir: body.deployDir,
+      })
+    } else if (body.action === 'stop') {
+      await debuggerManager.detach(project.directory)
+      await runner.stop(project.directory)
+    } else if (body.action === 'restart') {
+      const overrides = {}
+      if (typeof body.debug === 'boolean') overrides.debug = body.debug
+      if (typeof body.debugSuspend === 'boolean') overrides.debugSuspend = body.debugSuspend
+      if (typeof body.debugPort === 'number' && Number.isFinite(body.debugPort)) overrides.debugPort = body.debugPort
+      if (typeof body.jrebel === 'boolean') overrides.jrebel = body.jrebel
+      if (typeof body.syncModules === 'boolean') overrides.syncModules = body.syncModules
+      for (const key of ['gradleLauncher', 'javaHome', 'mavenBin', 'mavenSettings', 'jrebelJar', 'containerType', 'containerHome', 'startScript', 'deployDir']) {
+        if (typeof body[key] === 'string' && body[key]) overrides[key] = body[key]
+      }
+      await debuggerManager.detach(project.directory)
+      await runner.restart(project, overrides)
+    } else if (body.action === 'hot-compile') {
+      await runner.hotCompile(project, {
+        mode: 'classes',
+        gradleLauncher: body.gradleLauncher,
+        javaHome: body.javaHome,
+        mavenBin: body.mavenBin,
+        mavenSettings: body.mavenSettings,
+      })
+    } else if (body.action === 'sync-modules') {
+      await runner.hotCompile(project, {
+        mode: 'sync',
+        javaHome: body.javaHome,
+        mavenBin: body.mavenBin,
+        mavenSettings: body.mavenSettings,
+      })
+    } else if (body.action === 'hot-deploy-jar') {
+      await runner.hotCompile(project, { mode: 'jar', gradleLauncher: body.gradleLauncher })
+    } else {
+      throw fail('不支持的操作')
+    }
+  }
+
   route('/action', 'POST', async request => {
     if (request.headers.get('X-F10-Action') !== '1') return json({ error: '无效的操作请求' }, 403)
     const body = await request.json()
@@ -883,110 +1006,7 @@ export function apply(ctx, options = {}) {
     if (process.platform !== 'win32') return json({ error: '当前启动脚本适用于 Windows' }, 400)
     const project = (await inspectProjectWithEnv(found.project.directory, { workspaceRoot: found.project.workspaceRoot })) ?? found.project
 
-    if (isFirstClassFrontend) {
-      if (body.action === 'start') {
-        await runner.start(project, { port: body.port })
-      } else if (body.action === 'stop') {
-        await runner.stop(project.directory)
-      } else if (body.action === 'restart') {
-        await runner.restart(project, { port: body.port })
-      } else if (body.action === 'install') {
-        await runner.installFrontendDeps(project)
-        invalidateCache(project.directory)
-      } else {
-        return json({ error: '不支持的前端操作' }, 400)
-      }
-    } else if (target === 'frontend') {
-      if (body.action === 'start') {
-        await runner.startFrontend(project, { port: body.port })
-      } else if (body.action === 'stop') {
-        await runner.stopFrontend(project.directory)
-      } else if (body.action === 'restart') {
-        await runner.restartFrontend(project)
-      } else if (body.action === 'install') {
-        await runner.installFrontendDeps(project)
-        invalidateCache(project.directory)
-      } else {
-        return json({ error: '不支持的前端操作' }, 400)
-      }
-    } else if (body.action === 'run-main') {
-      if (typeof body.mainClass !== 'string' || !/^[\w.$]+$/.test(body.mainClass.trim())) {
-        return json({ error: '请提供合法的主类全名（如 com.epoint.xxx.JingJiaTestTool）' }, 400)
-      }
-      await runner.startMain(project, {
-        mainClass: body.mainClass.trim(),
-        debug: body.debug !== false,
-        debugSuspend: body.debugSuspend,
-        jrebel: body.jrebel !== false,
-        syncModules: body.syncModules,
-        javaHome: body.javaHome,
-        mavenBin: body.mavenBin,
-        mavenSettings: body.mavenSettings,
-        jrebelJar: body.jrebelJar,
-        workingDir: body.workingDir,
-        programArgs: body.programArgs,
-      })
-    } else if (body.action === 'stop-main') {
-      // main 调试进程独立启停：指定 mainClass 只停该类，不指定则停全部 main 进程；不影响 war 工程
-      const mainClass = typeof body.mainClass === 'string' ? body.mainClass.trim() : ''
-      await debuggerManager.detach(project.directory)
-      await runner.stopMain(project.directory, mainClass)
-    } else if (body.action === 'start' || body.action === 'debug') {
-      if (typeof body.profile !== 'string') return json({ error: '依赖配置无效' }, 400)
-      const wantDebug = body.action === 'debug' || Boolean(body.debug)
-      const wantSuspend = typeof body.debugSuspend === 'boolean' ? body.debugSuspend : body.action === 'debug'
-      await runner.start(project, {
-        profile: body.profile,
-        debug: wantDebug,
-        debugPort: body.debugPort,
-        debugSuspend: wantSuspend,
-        syncModules: body.syncModules,
-        jrebel: Boolean(body.jrebel),
-        gradleLauncher: body.gradleLauncher,
-        javaHome: body.javaHome,
-        mavenBin: body.mavenBin,
-        mavenSettings: body.mavenSettings,
-        jrebelJar: body.jrebelJar,
-        containerType: body.containerType,
-        containerHome: body.containerHome,
-        startScript: body.startScript,
-        deployDir: body.deployDir,
-      })
-    } else if (body.action === 'stop') {
-      await debuggerManager.detach(project.directory)
-      await runner.stop(project.directory)
-    } else if (body.action === 'restart') {
-      const overrides = {}
-      if (typeof body.debug === 'boolean') overrides.debug = body.debug
-      if (typeof body.debugSuspend === 'boolean') overrides.debugSuspend = body.debugSuspend
-      if (typeof body.debugPort === 'number' && Number.isFinite(body.debugPort)) overrides.debugPort = body.debugPort
-      if (typeof body.jrebel === 'boolean') overrides.jrebel = body.jrebel
-      if (typeof body.syncModules === 'boolean') overrides.syncModules = body.syncModules
-      for (const key of ['gradleLauncher', 'javaHome', 'mavenBin', 'mavenSettings', 'jrebelJar', 'containerType', 'containerHome', 'startScript', 'deployDir']) {
-        if (typeof body[key] === 'string' && body[key]) overrides[key] = body[key]
-      }
-      await debuggerManager.detach(project.directory)
-      await runner.restart(project, overrides)
-    } else if (body.action === 'hot-compile') {
-      await runner.hotCompile(project, {
-        mode: 'classes',
-        gradleLauncher: body.gradleLauncher,
-        javaHome: body.javaHome,
-        mavenBin: body.mavenBin,
-        mavenSettings: body.mavenSettings,
-      })
-    } else if (body.action === 'sync-modules') {
-      await runner.hotCompile(project, {
-        mode: 'sync',
-        javaHome: body.javaHome,
-        mavenBin: body.mavenBin,
-        mavenSettings: body.mavenSettings,
-      })
-    } else if (body.action === 'hot-deploy-jar') {
-      await runner.hotCompile(project, { mode: 'jar', gradleLauncher: body.gradleLauncher })
-    } else {
-      return json({ error: '不支持的操作' }, 400)
-    }
+    await applyProjectServiceAction(project, body)
 
     const latestProject = body.action === 'install'
       ? ((await inspectProjectWithEnv(project.directory, { workspaceRoot: found.project.workspaceRoot })) ?? project)
@@ -1370,5 +1390,15 @@ export function apply(ctx, options = {}) {
       return json({ debug: debuggerManager.clearConsole(project.directory) })
     }
     return json({ error: '不支持的调试操作' }, 400)
+  })
+
+  // 面向 DSH Agent 的运行工具：与面板共用上面的 runner / 调试器状态和 applyProjectServiceAction。
+  // 没有 tools 服务的环境（以及只加载了面板的旧宿主）会静默跳过，不影响原有路由。
+  registerEpointTools(ctx, {
+    runner,
+    debuggerManager,
+    resolveScope: sessionId => resolveScopedProjects(sessionId),
+    refreshProject: project => inspectProjectWithEnv(project.directory, { workspaceRoot: project.workspaceRoot }),
+    runServiceAction: (project, body) => applyProjectServiceAction(project, body),
   })
 }
