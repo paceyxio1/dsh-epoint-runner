@@ -1142,6 +1142,7 @@ test('startMain runs exec:java on an independent run key with provided-scope cla
     debugPort: 5007,
     jrebel: false,
     syncModules: true,
+    workingDir: 'D:\\ws\\main work',
   })
   // main 进程无端口监听，markReady 快路径可能立即置为 running
   assert.ok(status.status === 'starting' || status.status === 'running')
@@ -1151,6 +1152,9 @@ test('startMain runs exec:java on an independent run key with provided-scope cla
   // IDEA 的 Application 启动包含 provided 依赖（servlet-api 等），exec:java 需 classpathScope=compile 对齐
   assert.ok(argv.includes('-Dexec.classpathScope=compile'))
   assert.match(commands[0].env.MAVEN_OPTS, /address=127\.0\.0\.1:5007/)
+  // Epoint 的 epoint.root 在非 Web main 里默认落工作目录上一级；把 catalina.base 指到当前工作目录，
+  // 让日志落 <cwd>\logs\<模块名>（路径带空格时整体加引号才能正确拼进 MAVEN_OPTS）
+  assert.ok(commands[0].env.MAVEN_OPTS.includes('"-Dcatalina.base=D:\\ws\\main work"'))
   // main 进程使用独立 run key（目录::main::主类全名）：war 工程槽位不被占用
   assert.equal(runner.status(mainProject.directory).active, false)
   const mainStatus = runner.listMainRuns(mainProject.directory)[0]
@@ -1311,11 +1315,14 @@ test('startMain syncs related modules before exec:java so newly added classes re
   assert.equal(commands[0].cwd, 'D:\\ws\\jingjiatest.action')
   assert.ok(commands[0].argv.includes('install'))
   assert.doesNotMatch(commands[0].env.MAVEN_OPTS || '', /jdwp|agentpath/)
+  assert.doesNotMatch(commands[0].env.MAVEN_OPTS || '', /catalina\.base/)
   // 第二条命令：exec:java 启动 main 类
   assert.ok(commands[1].argv.includes('org.codehaus.mojo:exec-maven-plugin:3.1.0:java'))
   assert.ok(commands[1].argv.includes('-Dexec.mainClass=standard.JingJiaTestTool'))
   assert.ok(commands[1].argv.includes('-Dexec.classpathScope=compile'))
   assert.match(commands[1].env.MAVEN_OPTS, /-Dfile\.encoding=UTF-8/)
+  // main 的 epoint 日志根指到当前工作目录（D:\ws），而不是它的上一级
+  assert.ok(commands[1].env.MAVEN_OPTS.includes('-Dcatalina.base=D:\\ws'))
   await runner.dispose()
 })
 
@@ -1376,16 +1383,20 @@ test('startMain defaults to a direct java launch without packaging any module', 
       debug: true,
       debugPort: 5007,
       jrebel: false,
+      workingDir: join(base, 'work dir'),
     })
     assert.ok(status.status === 'starting' || status.status === 'running')
     // 两条命令：build-classpath（解析依赖）+ 直接 java 启动，没有任何 install / jar 打包
     assert.equal(commands.length, 2)
     assert.ok(commands[0].argv.includes('dependency:build-classpath'))
     assert.ok(commands.every(cmd => !cmd.argv.includes('install')))
+    assert.doesNotMatch(commands[0].env.MAVEN_OPTS || '', /catalina\.base/)
     // java 进程：类路径 = war classes + 模块 classes + 仓库依赖，走 CLASSPATH 环境变量
     const javaSpec = commands[1]
     assert.ok(/java\.exe$/.test(javaSpec.argv[0]))
     assert.equal(javaSpec.argv[javaSpec.argv.length - 1], 'standard.JingJiaTestTool')
+    // argv 是数组（spawnTerminal 负责引用），catalina.base 指向自定义工作目录，路径里的空格不需要手工加引号
+    assert.ok(javaSpec.argv.includes(`-Dcatalina.base=${join(base, 'work dir')}`))
     assert.ok(javaSpec.argv.some(arg => /-agentlib:jdwp=transport=dt_socket,server=y,suspend=[yn],address=127\.0\.0\.1:5007/.test(String(arg))))
     assert.ok(javaSpec.env.CLASSPATH.includes(join(warDir, 'target', 'classes')))
     assert.ok(javaSpec.env.CLASSPATH.includes(join(modDir, 'target', 'classes')))

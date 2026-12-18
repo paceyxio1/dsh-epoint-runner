@@ -1903,6 +1903,17 @@ export function createRunner({
           '-Dexec.classpathScope=compile',
         ]
         if (programArgs) extraArgs.push('-Dexec.args=' + programArgs)
+        const execEnv = buildMavenEnv({
+          javaHome: toolchain.javaHome,
+          mavenBin: toolchain.mavenBin,
+          debug: run.debug,
+          debugPort: run.debugPort,
+          debugSuspend: run.debugSuspend,
+          jrebelJar: toolchain.jrebelJar,
+          jrebel: run.jrebel,
+        })
+        // exec:java 与 Maven 共用 JVM：把 epoint 日志根切到 main 当前工作目录（见 mainCatalinaBaseOption）
+        execEnv.MAVEN_OPTS = `${execEnv.MAVEN_OPTS || ''} ${mainCatalinaBaseOption(run.cwd, true)}`.trim()
         return {
           argv: buildMavenArguments({
             mavenBin: toolchain.mavenBin,
@@ -1910,15 +1921,7 @@ export function createRunner({
             settings: toolchain.mavenSettings,
             extraArgs,
           }),
-          env: buildMavenEnv({
-            javaHome: toolchain.javaHome,
-            mavenBin: toolchain.mavenBin,
-            debug: run.debug,
-            debugPort: run.debugPort,
-            debugSuspend: run.debugSuspend,
-            jrebelJar: toolchain.jrebelJar,
-            jrebel: run.jrebel,
-          }),
+          env: execEnv,
         }
       }
       // 默认：IDEA 式直接启动 java 进程——类路径 = war/各模块 target/classes + 仓库依赖 jar，
@@ -1927,6 +1930,19 @@ export function createRunner({
     })
     await run.launch
     return listMainRuns(project.directory, true)[0] || formatStatus(null, true, 'backend')
+  }
+
+  /**
+   * Epoint 的 epoint.root 在非 Web 的 main 进程里由 EpointDeleteAction 默认算成
+   * `..\logs\<模块名>`（工作目录的上一级）。main 调试时显式指定 catalina.base = 当前工作目录，
+   * 会命中它的第一个分支 `<catalina.base>\logs\<模块名>`，让日志落在「当前目录\logs」而不是上一级。
+   * 只改 main 进程的参数：war/容器启动不受影响。forMavenOpts 时按命令行规则给带空格的参数整体加引号。
+   * @param cwd - main 进程的工作目录
+   * @param forMavenOpts - 是否拼进 MAVEN_OPTS 字符串（否则作为 java argv 的一项）
+   */
+  function mainCatalinaBaseOption(cwd, forMavenOpts = false) {
+    const argument = `-Dcatalina.base=${win32.resolve(String(cwd || ''))}`
+    return forMavenOpts && /[\s&()^]/.test(argument) ? `"${argument}"` : argument
   }
 
   /**
@@ -2036,7 +2052,7 @@ export function createRunner({
     ].filter(Boolean).join(';')
 
     const arch32 = javaArchitecture(toolchain.javaHome) === 'x86'
-    const javaArgs = ['-Dfile.encoding=UTF-8', '-Xms512m', arch32 ? '-Xmx1024m' : '-Xmx2048m']
+    const javaArgs = ['-Dfile.encoding=UTF-8', '-Xms512m', arch32 ? '-Xmx1024m' : '-Xmx2048m', mainCatalinaBaseOption(run.cwd)]
     if (run.debug) {
       javaArgs.push(`-agentlib:jdwp=transport=dt_socket,server=y,suspend=${run.debugSuspend ? 'y' : 'n'},address=127.0.0.1:${run.debugPort}`)
     }
