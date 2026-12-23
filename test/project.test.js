@@ -509,6 +509,17 @@ test('deploy-mode F9 reads the HTTP port from the configured container server.xm
   assert.equal(p.runMode, 'deploy')
   assert.equal(p.port, 9090)
   assert.equal(p.maven.tomcatPortSource, 'container')
+
+  // 关闭外部容器后不再读容器 server.xml 的端口：部署式工程改用内嵌 Tomcat 7 的默认端口
+  const disabled = await inspectProject(warDir, {
+    envContext: {
+      effective: {
+        f9: { external: { enabled: false, containerType: 'tomcat', containerHome: tomcatHome, startScript: '', deployDir: '' } },
+      },
+    },
+  })
+  assert.equal(disabled.port, 8080)
+  assert.equal(disabled.maven.tomcatPortSource, 'default')
 })
 
 test('inspectProject re-reads a changed application.properties despite the directory cache', async t => {

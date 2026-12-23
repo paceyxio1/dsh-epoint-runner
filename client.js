@@ -215,6 +215,16 @@ window.__ModuleLoader__.load({
       '.f10-log-search{flex:1 1 150px;min-width:120px}',
       '.f10-toggle{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;color:var(--f10-faint);white-space:nowrap;cursor:pointer}',
       '.f10-toggle input{accent-color:var(--f10-accent);width:13px;height:13px;margin:0}',
+      // 环境配置里的滑动开关（外部容器启用/关闭）
+      '.f10-switch{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;font-weight:600;color:var(--f10-ink);white-space:nowrap;cursor:pointer;user-select:none;position:relative}',
+      '.f10-switch input{position:absolute;opacity:0;width:0;height:0;margin:0}',
+      '.f10-switch-track{position:relative;flex:none;width:32px;height:18px;border-radius:9px;background:var(--f10-line-strong);transition:background .15s}',
+      '.f10-switch input:checked + .f10-switch-track{background:var(--f10-accent)}',
+      '.f10-switch-track::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s}',
+      '.f10-switch input:checked + .f10-switch-track::after{transform:translateX(14px)}',
+      '.f10-switch input:focus-visible + .f10-switch-track{outline:2px solid color-mix(in srgb,var(--f10-accent) 55%,transparent);outline-offset:2px}',
+      '.f10-switch input:disabled + .f10-switch-track{opacity:.55}',
+      '.f10-switch input:disabled ~ *{cursor:default}',
       '.f10-count{font:11.5px Consolas,monospace;color:var(--f10-faint);margin-left:auto}',
       '.f10-console{flex:1 1 auto;min-height:180px;overflow:auto;border:1px solid var(--f10-code-line);border-radius:8px;background:var(--f10-code-bg);color:var(--f10-code-ink);padding:10px 12px;font:12px/1.6 "Cascadia Code",Consolas,"Microsoft YaHei",monospace;font-variant-ligatures:none;font-feature-settings:"liga" 0,"calt" 0;white-space:pre-wrap;overflow-wrap:anywhere}',
       '.f10-console::-webkit-scrollbar,.f10-list::-webkit-scrollbar,.f10-body--scroll::-webkit-scrollbar,.f10-events-list::-webkit-scrollbar{width:8px;height:8px}',
@@ -5393,7 +5403,7 @@ window.__ModuleLoader__.load({
                   }, icon('back'), activeFolderObj.name) : null,
                   h('span', { className: 'f10-badge ' + frameworkBadgeClass(project.framework) }, frameworkLabels[project.framework] || 'F10'),
                   project.framework === 'f9' && project.runMode === 'deploy'
-                    ? h('span', { className: 'f10-badge', title: 'war 工程未内置 tomcat7 插件：未配置外部容器时以内嵌 Tomcat 7 直跑（端口取 pom maven.tomcat.port）；配置了「F9 外部容器」则自动打包部署运行' }, '部署式')
+                    ? h('span', { className: 'f10-badge', title: 'war 工程未内置 tomcat7 插件：未启用/未配置外部容器时以内嵌 Tomcat 7 直跑（端口取 pom maven.tomcat.port）；只有开启开关并配置了「F9 外部容器」才打包部署到外部容器运行' }, '部署式')
                     : null,
                   h('h2', null, project.name || project.displayName),
                   project.subPath ? h('span', { className: 'f10-badge' }, project.subPath) : null,
@@ -6395,7 +6405,11 @@ window.__ModuleLoader__.load({
             }, modalBusy ? '打包中…（见运行日志）' : `打包（${updatePkgSelectedCount} 个模块）`))))
       } else if (modalMode === 'settings') {
         const resMap = envData?.resolved || {}
-        const missingItems = envSummary?.missingItems || []
+        const allMissingItems = envSummary?.missingItems || []
+        // 旧版 settings.json 没有 enabled 字段，缺省视为启用（与原行为一致）
+        const externalEnabled = envDraft?.f9?.external?.enabled !== false
+        // 关闭外部容器时，草稿里就不再提示「缺容器目录」（不必等保存后刷新 /state）
+        const missingItems = externalEnabled ? allMissingItems : allMissingItems.filter(item => !item.key.startsWith('f9.external.'))
         const missingByKey = new Map(missingItems.map(item => [item.key, item]))
 
         const renderEnvField = (section, key, label, placeholderHint, { fullWidth = true, required = true } = {}) => {
@@ -6410,6 +6424,8 @@ window.__ModuleLoader__.load({
             ? (envDraft?.[section]?.[keyPath[0]]?.[keyPath[1]] ?? '')
             : (envDraft?.[section]?.[key] ?? '')
           const status = info.status || (required || isRelevantMissing ? 'missing' : 'optional-empty')
+          // 外部容器关闭时，下面保存的旧路径即使无效也不生效、不阻塞保存：不再显示成红色错误
+          const dormantInvalid = status === 'invalid' && !externalEnabled && key.startsWith('external.')
 
           let badgeText = '未配置（可选）'
           let badgeCls = ''
@@ -6420,8 +6436,8 @@ window.__ModuleLoader__.load({
             badgeText = '已自动探测' + (info.version ? ` · ${info.version}` : '')
             badgeCls = 'f10-badge--ok'
           } else if (status === 'invalid') {
-            badgeText = '路径无效'
-            badgeCls = 'f10-badge--warn'
+            badgeText = dormantInvalid ? '已关闭 · 暂不校验' : '路径无效'
+            badgeCls = dormantInvalid ? '' : 'f10-badge--warn'
           } else if (isRelevantMissing) {
             badgeText = '当前工程需要 · 未探测到'
             badgeCls = 'f10-badge--warn'
@@ -6439,7 +6455,7 @@ window.__ModuleLoader__.load({
             'data-env-key': fullKey,
             className: 'f10-field'
               + (fullWidth ? ' f10-field--full' : '')
-              + (isRelevantMissing || status === 'invalid' ? ' f10-env-field--warn' : '')
+              + ((isRelevantMissing || status === 'invalid') && !dormantInvalid ? ' f10-env-field--warn' : '')
               + (isFocus ? ' f10-env-field--focus' : ''),
           },
           h('div', { className: 'f10-field-label' },
@@ -6460,14 +6476,16 @@ window.__ModuleLoader__.load({
               title: '清空手动配置并恢复自动探测',
               onClick: () => updateEnvDraft(section, key, ''),
             }, '恢复探测') : null),
-          info.status === 'invalid' && info.message
+          info.status === 'invalid' && info.message && !dormantInvalid
             ? h('div', { className: 'f10-env-hint f10-env-hint--err' }, info.message)
-            : (isRelevantMissing
-              ? h('div', { className: 'f10-env-hint f10-env-hint--warn' },
-                appsText ? `影响工程：${appsText}（请填写可执行文件路径）` : (info.message || '当前工程需要此项，请手动维护'))
-              : (draftVal && info.detected
-                ? h('div', { className: 'f10-env-hint' }, `自动探测备用路径：${info.detected}`)
-                : null)))
+            : (dormantInvalid
+              ? h('div', { className: 'f10-env-hint' }, '外部容器已关闭：该路径暂不校验、不生效，重新开启前请先修正')
+              : (isRelevantMissing
+                ? h('div', { className: 'f10-env-hint f10-env-hint--warn' },
+                  appsText ? `影响工程：${appsText}（请填写可执行文件路径）` : (info.message || '当前工程需要此项，请手动维护'))
+                : (draftVal && info.detected
+                  ? h('div', { className: 'f10-env-hint' }, `自动探测备用路径：${info.detected}`)
+                  : null))))
         }
 
         const sectionHasIssue = section => {
@@ -6509,15 +6527,33 @@ window.__ModuleLoader__.load({
           },
           {
             id: 'f9-external',
-            hasIssue: sectionHasIssue('f9'),
+            hasIssue: externalEnabled && (missingItems.some(m => m.key.startsWith('f9.external.')) || resMap.f9?.external?.containerHome?.status === 'invalid'),
             node: h('section', {
               key: 'f9-external',
-              className: 'f10-cfg-card' + (missingItems.some(m => m.key.startsWith('f9.external.')) ? ' f10-cfg-card--warn' : ''),
+              className: 'f10-cfg-card' + (externalEnabled && missingItems.some(m => m.key.startsWith('f9.external.')) ? ' f10-cfg-card--warn' : ''),
             },
             h('div', { className: 'f10-cfg-card-head' },
               h('span', { className: 'f10-cfg-title' }, 'F9 外部容器（部署式 war 工程）'),
-              h('span', { className: 'f10-cfg-sub' }, '容器目录留空时部署式工程自动以内嵌 Tomcat 7 直跑；填写 Tomcat / TongWeb 目录则打包部署运行')),
-            h('div', { className: 'f10-form-grid' },
+              h('label', {
+                className: 'f10-switch',
+                title: '开启后：部署式 war 工程会打包并部署到下面配置的 Tomcat / TongWeb 外部容器运行。关闭后：即使下面配置了容器目录也不使用外部容器，改为内嵌 Tomcat 7 直跑，已填写的路径仍会保留。',
+              },
+                h('input', {
+                  type: 'checkbox',
+                  role: 'switch',
+                  'aria-checked': externalEnabled ? 'true' : 'false',
+                  'aria-label': '启用外部容器',
+                  checked: externalEnabled,
+                  disabled: envLoading || envSaving,
+                  onChange: event => updateEnvDraft('f9', 'external.enabled', event.target.checked),
+                }),
+                h('span', { className: 'f10-switch-track', 'aria-hidden': 'true' }),
+                h('span', null, externalEnabled ? '启用外部容器' : '已关闭外部容器'))),
+            h('span', { className: 'f10-cfg-sub' },
+              externalEnabled
+                ? '已启用：填写 Tomcat / TongWeb 目录后，部署式工程打包 war 并部署到该容器运行；目录留空则以内嵌 Tomcat 7 直跑'
+                : '已关闭：即使下面填写了容器目录也不使用外部容器，部署式工程改为内嵌 Tomcat 7 直跑；已填写的目录仍保留，未删除'),
+            h('div', { className: 'f10-form-grid', style: externalEnabled ? undefined : { opacity: 0.6 } },
               renderEnvField('f9', 'external.containerType', '容器类型', 'tomcat 或 tongweb，留空按容器目录自动识别', { required: false }),
               renderEnvField('f9', 'external.containerHome', '容器安装目录', '填写 Tomcat / TongWeb 安装根目录（含 bin、conf）', { required: false }),
               renderEnvField('f9', 'external.startScript', '启动脚本（可选）', '留空 Tomcat 使用 bin\\catalina.bat；TongWeb 建议手填 start 脚本', { required: false }),

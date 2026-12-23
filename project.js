@@ -945,7 +945,9 @@ async function inspectF9Project(directory, { workspaceRoot = '', pomText = null,
       rawPort = rawPropPort
       tomcatPortSource = 'property'
     } else {
-      const containerHome = envContext?.effective?.f9?.external?.containerHome || ''
+      // 外部容器关闭时端口不再从容器 server.xml 读取（内嵌 Tomcat 7 用工程自己的端口）
+      const external = envContext?.effective?.f9?.external || {}
+      const containerHome = external.enabled === false ? '' : (external.containerHome || '')
       if (containerHome) {
         const containerPort = await inspectTomcatHttpPort(containerHome).catch(() => null)
         if (containerPort) {

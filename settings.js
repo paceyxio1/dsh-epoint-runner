@@ -28,6 +28,7 @@ export function createEmptySettings() {
       mavenSettings: '',
       jrebelJar: '',
       external: {
+        enabled: true,
         containerType: '',
         containerHome: '',
         startScript: '',
@@ -72,9 +73,19 @@ function parseContainerType(value) {
   throw new Error('容器类型只支持 tomcat 或 tongweb')
 }
 
+/**
+ * 是否启用外部容器。缺省 true 保持旧配置/旧 settings.json 的行为不变：
+ * 配置了容器目录就使用外部容器；只有显式关闭后才忽略下面已保存的容器参数。
+ */
+function parseExternalEnabled(value) {
+  if (value === false || value === 0 || value === '0' || value === 'false') return false
+  return true
+}
+
 function normalizeExternalContainer(raw) {
   const src = raw && typeof raw === 'object' ? raw : {}
   return {
+    enabled: parseExternalEnabled(src.enabled),
     containerType: parseContainerType(src.containerType),
     containerHome: cleanPathInput(src.containerHome),
     startScript: cleanPathInput(src.startScript),
@@ -767,6 +778,7 @@ export async function inspectEffectiveEnvironment(settings, { forceRefresh = fal
         mavenSettings: f9Settings,
         jrebelJar: f9Jrebel,
         external: {
+          enabled: extManual.enabled,
           containerType: extType,
           containerHome: extHome,
           startScript: extStartScript,
@@ -793,6 +805,7 @@ export async function inspectEffectiveEnvironment(settings, { forceRefresh = fal
         mavenSettings: f9Settings.value,
         jrebelJar: f9Jrebel.value,
         external: {
+          enabled: extManual.enabled,
           containerType: extType.value,
           containerHome: extHome.value,
           startScript: extStartScript.value,
@@ -815,6 +828,14 @@ export async function validateSettingsBeforeSave(nextSettings, { env = process.e
   const norm = normalizeSettings(nextSettings)
   const inspected = await inspectEffectiveEnvironment(norm, { env })
   const errors = []
+  // 关闭外部容器后，已保存的容器路径不再生效，不能让它们阻塞保存（路径原样保留，重新开启时才校验）
+  const externalChecks = inspected.effective.f9.external.enabled === false
+    ? []
+    : [
+        inspected.resolved.f9.external.containerHome,
+        inspected.resolved.f9.external.startScript,
+        inspected.resolved.f9.external.deployDir,
+      ]
   const checks = [
     inspected.resolved.f10.gradleLauncher,
     inspected.resolved.f10.javaHome,
@@ -822,9 +843,7 @@ export async function validateSettingsBeforeSave(nextSettings, { env = process.e
     inspected.resolved.f9.mavenBin,
     inspected.resolved.f9.mavenSettings,
     inspected.resolved.f9.jrebelJar,
-    inspected.resolved.f9.external.containerHome,
-    inspected.resolved.f9.external.startScript,
-    inspected.resolved.f9.external.deployDir,
+    ...externalChecks,
     inspected.resolved.frontend.pnpmBin,
     inspected.resolved.frontend.npmBin,
     inspected.resolved.frontend.yarnBin,

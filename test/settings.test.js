@@ -211,3 +211,38 @@ test('detects external container homes from env and persists manual f9.external 
   assert.equal(view.effective.f9.external.containerHome, tomcatHome)
   assert.equal(view.effective.f9.external.containerType, 'tomcat')
 })
+
+test('external container switch defaults on, persists off, and keeps saved paths without validating them while off', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-settings-ext-switch-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const env = { PATH: '' }
+
+  // 旧 settings.json 没有 enabled 字段：缺省启用，保持原行为
+  const legacy = await inspectEffectiveEnvironment(
+    { f9: { external: { containerType: 'tomcat', containerHome: join(root, 'tomcat') } } },
+    { env },
+  )
+  assert.equal(legacy.settings.f9.external.enabled, true)
+  assert.equal(legacy.effective.f9.external.enabled, true)
+
+  const store = createSettingsStore({ filePath: join(root, 'settings.json'), env })
+  const initial = await store.inspect({ forceRefresh: true })
+  assert.equal(initial.effective.f9.external.enabled, true)
+
+  // 关闭后：不存在的容器目录不再阻塞保存，已保存的路径原样保留
+  const missingHome = join(root, 'missing-tomcat')
+  await store.save({ f9: { external: { enabled: false, containerType: 'tomcat', containerHome: missingHome } } })
+  const off = await store.inspect({ forceRefresh: true })
+  assert.equal(off.settings.f9.external.enabled, false)
+  assert.equal(off.effective.f9.external.enabled, false)
+  assert.equal(off.settings.f9.external.containerHome, missingHome)
+
+  // 重新开启后：容器目录恢复校验
+  await assert.rejects(
+    validateSettingsBeforeSave(
+      { f9: { external: { enabled: true, containerType: 'tomcat', containerHome: missingHome } } },
+      { env },
+    ),
+    /找不到指定的 F9 部署容器目录/,
+  )
+})

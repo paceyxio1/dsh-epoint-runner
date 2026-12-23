@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { buildContainerEnv, buildFrontendArguments, buildMavenEnv, createRunner, inspectPortUsage, killPortProcess, parseNetstatListeningPid, parseTasklistName, patchWarRebelXml, resolveDeployContainer, resolveJrebelJvmOption } from '../runner.js'
+import { buildContainerEnv, buildFrontendArguments, buildMavenEnv, createRunner, inspectPortUsage, killPortProcess, parseNetstatListeningPid, parseTasklistName, patchWarRebelXml, pruneOrphanModuleClasses, resolveDeployContainer, resolveJrebelJvmOption } from '../runner.js'
 
 const f9Toolchain = {
   javaHome: 'D:\\jdk8',
@@ -817,8 +817,19 @@ test('F9 hot-compile syncs changed module classes into the war output directory'
   t.after(() => rm(root, { recursive: true, force: true }))
   const warDir = join(root, 'war-app')
   const modDir = join(root, 'jingjia_HACF.action')
-  await mkdir(join(modDir, 'target', 'classes', 'com', 'demo'), { recursive: true })
-  await writeFile(join(modDir, 'target', 'classes', 'com', 'demo', 'OrderAction.class'), 'v2-classes')
+  const modClasses = join(modDir, 'target', 'classes', 'com', 'demo')
+  const warClasses = join(warDir, 'target', 'classes', 'com', 'demo')
+  await mkdir(join(modDir, 'src', 'main', 'java', 'com', 'demo'), { recursive: true })
+  await writeFile(join(modDir, 'src', 'main', 'java', 'com', 'demo', 'OrderAction.java'), 'package com.demo; public class OrderAction {}')
+  await mkdir(modClasses, { recursive: true })
+  await mkdir(warClasses, { recursive: true })
+  await writeFile(join(modClasses, 'OrderAction.class'), 'v2-classes')
+  await writeFile(join(modClasses, 'OrderAction$Inner.class'), 'inner-classes')
+  // 源码已删除、但 target/classes 里还残留的旧 class（含内部类）；war 输出目录里有上次同步的镜像
+  await writeFile(join(modClasses, 'DeletedAction.class'), 'old-action')
+  await writeFile(join(modClasses, 'DeletedAction$1.class'), 'old-action-inner')
+  await writeFile(join(warClasses, 'DeletedAction.class'), 'old-action')
+  await writeFile(join(warClasses, 'DeletedAction$1.class'), 'old-action-inner')
 
   const app = {
     ...f9Project,
@@ -858,10 +869,58 @@ test('F9 hot-compile syncs changed module classes into the war output directory'
   assert.equal(res.compileState.status, 'ok')
   const synced = await readFile(join(warDir, 'target', 'classes', 'com', 'demo', 'OrderAction.class'), 'utf8')
   assert.equal(synced, 'v2-classes')
+  // 有源码的内部类保留并同步；源码已删除的残留 class 必须从模块输出和 war 输出目录一起清掉
+  assert.equal(await readFile(join(warClasses, 'OrderAction$Inner.class'), 'utf8'), 'inner-classes')
+  assert.equal(await stat(join(modClasses, 'DeletedAction.class')).catch(() => null), null)
+  assert.equal(await stat(join(modClasses, 'DeletedAction$1.class')).catch(() => null), null)
+  assert.equal(await stat(join(warClasses, 'DeletedAction.class')).catch(() => null), null)
+  assert.equal(await stat(join(warClasses, 'DeletedAction$1.class')).catch(() => null), null)
+  // 本地仓库的模块 jar 由 install 重新打包，否则旧 class 还会从 jar 里被 Spring 扫描到
+  assert.ok(commands.some(c => c.argv.includes('install') && c.cwd === modDir))
+  assert.ok(res.recentEvents.some(e => /已清理 2 个已删除源码的残留 class/.test(e.text)))
   // 热编译结束后必须重新补写 rebel.xml（war 的 compile 会触发 jrebel-maven-plugin 重新生成并覆盖模块目录）
   const rebelXml = await readFile(join(warDir, 'target', 'classes', 'rebel.xml'), 'utf8')
   assert.ok(rebelXml.includes('jingjia_HACF.action/target/classes'))
   await runner.dispose()
+})
+
+test('pruneOrphanModuleClasses removes deleted-source classes but keeps sourced, generated and nested classes', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-f9-orphan-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const modDir = join(root, 'module')
+  const warDir = join(root, 'war')
+  const classesDir = join(modDir, 'target', 'classes', 'com', 'demo')
+  const warClassesDir = join(warDir, 'target', 'classes', 'com', 'demo')
+  await mkdir(join(modDir, 'src', 'main', 'java', 'com', 'demo'), { recursive: true })
+  await writeFile(join(modDir, 'src', 'main', 'java', 'com', 'demo', 'KeepAction.java'), 'public class KeepAction {}')
+  await mkdir(join(modDir, 'target', 'generated-sources', 'annotations', 'com', 'demo'), { recursive: true })
+  await writeFile(join(modDir, 'target', 'generated-sources', 'annotations', 'com', 'demo', 'Gen.java'), 'public class Gen {}')
+  await mkdir(classesDir, { recursive: true })
+  await mkdir(warClassesDir, { recursive: true })
+  for (const name of ['KeepAction.class', 'KeepAction$Inner.class', 'Gen.class', 'Deleted.class', 'Deleted$1.class', 'package-info.class']) {
+    await writeFile(join(classesDir, name), name)
+  }
+  for (const name of ['Deleted.class', 'Deleted$1.class', 'Other.class']) {
+    await writeFile(join(warClassesDir, name), name)
+  }
+
+  const removed = await pruneOrphanModuleClasses(modDir, join(warDir, 'target', 'classes'))
+  assert.deepEqual(removed.map(p => p.replace(/\\/g, '/')).sort(), ['com/demo/Deleted$1.class', 'com/demo/Deleted.class'])
+  for (const name of ['KeepAction.class', 'KeepAction$Inner.class', 'Gen.class', 'package-info.class']) {
+    assert.ok(await stat(join(classesDir, name)).catch(() => null), `${name} 应保留`)
+  }
+  assert.equal(await stat(join(classesDir, 'Deleted.class')).catch(() => null), null)
+  assert.equal(await stat(join(warClassesDir, 'Deleted.class')).catch(() => null), null)
+  assert.equal(await stat(join(warClassesDir, 'Deleted$1.class')).catch(() => null), null)
+  // war 自有 class（模块里从来不存在）不能误删
+  assert.ok(await stat(join(warClassesDir, 'Other.class')).catch(() => null), 'war 自有 class 应保留')
+
+  // 没有 src/main/java 的模块（非标准布局/测试夹具）不做任何事
+  const noSrc = join(root, 'no-src')
+  await mkdir(join(noSrc, 'target', 'classes', 'com', 'demo'), { recursive: true })
+  await writeFile(join(noSrc, 'target', 'classes', 'com', 'demo', 'X.class'), 'x')
+  assert.deepEqual(await pruneOrphanModuleClasses(noSrc), [])
+  assert.ok(await stat(join(noSrc, 'target', 'classes', 'com', 'demo', 'X.class')))
 })
 
 test('F9 embedded war start syncs module classes into war output so JRebel can bind them', async t => {
@@ -1108,6 +1167,56 @@ test('deploy-mode F9 falls back to embedded tomcat7:run when no external contain
   assert.ok(argv.includes('-Dmaven.tomcat.path=/EpointBid_JingJia'))
   assert.match(commands[0].env.MAVEN_OPTS, /address=127\.0\.0\.1:5007/)
   assert.ok(runner.status(deployProject.directory).recentEvents.some(e => e.text.includes('以内嵌 Tomcat 7 直跑')))
+  await runner.dispose()
+})
+
+test('deploy-mode F9 ignores a configured external container when the enable switch is off', async () => {
+  const deployProject = {
+    ...f9Project,
+    directory: 'D:\\ws\\EpointBid_JingJia',
+    runMode: 'deploy',
+    port: 8089,
+    contextPath: '/EpointBid_JingJia/',
+    url: 'http://localhost:8089/EpointBid_JingJia/',
+    maven: {
+      ...f9Project.maven,
+      runMode: 'deploy',
+      tomcatPortSource: 'property',
+      toolchain: { ...f9Toolchain },
+    },
+  }
+  const { runner, commands } = fixture({
+    checkMavenLauncher: async () => {},
+    checkJavaHome: async () => {},
+    checkFileExists: async () => {},
+    async getEnvironment() {
+      return {
+        effective: {
+          f9: {
+            external: {
+              enabled: false,
+              containerType: 'tomcat',
+              containerHome: 'D:\\ws\\apache-tomcat-8.5',
+              startScript: '',
+              deployDir: '',
+            },
+          },
+          defaults: { debugPort: 5005 },
+        },
+      }
+    },
+  })
+  const runtime = await runner.start(deployProject, { debug: false })
+  assert.equal(runtime.error || '', '', '启动失败原因')
+  assert.equal(runtime.status, 'starting')
+  // 只起一条 Maven 内嵌 Tomcat 命令；不能去执行外部容器的 catalina.bat
+  assert.equal(commands.length, 1)
+  const argv = commands[0].argv
+  assert.ok(argv.includes('org.apache.tomcat.maven:tomcat7-maven-plugin:2.2:run'))
+  assert.ok(!argv.some(arg => /catalina\.bat/i.test(String(arg))))
+  assert.ok(argv.includes('-Dmaven.tomcat.port=8089'))
+  assert.equal(commands[0].cwd, deployProject.directory)
+  assert.ok(runner.status(deployProject.directory, true).recentEvents.some(e => e.text.includes('外部容器已关闭')))
   await runner.dispose()
 })
 
@@ -2134,6 +2243,11 @@ test('resolveDeployContainer falls back by container type and fails with an acti
   ).deployDir, 'D:\\tongweb\\applications')
   assert.throws(() => resolveDeployContainer({}), /请在「环境配置 → F9 外部容器」填写/)
   assert.throws(() => resolveDeployContainer({ containerHome: 'D:\\c', containerType: 'weblogic' }), /容器类型只支持/)
+  // 开关关闭时即使目录已配置也不解析外部容器
+  assert.throws(
+    () => resolveDeployContainer({ enabled: false, containerHome: 'D:\\tomcat' }),
+    /外部容器已关闭/,
+  )
 })
 
 test('buildContainerEnv injects JDWP/JRebel into JAVA_OPTS and CATALINA_OPTS and preserves unrelated inherited options', async t => {

@@ -170,6 +170,8 @@ export function apply(ctx, options = {}) {
   function buildEnvSummary(envContext, projects = []) {
     const res = envContext?.resolved || {}
     const eff = envContext?.effective || {}
+    // 外部容器关闭时部署式工程改走内嵌 Tomcat 7，不再把「未配置容器目录」当作缺失项提示
+    const externalEnabled = eff.f9?.external?.enabled !== false
     const missingMap = new Map()
     const pushMissing = (key, label, message, appName) => {
       let item = missingMap.get(key)
@@ -199,7 +201,7 @@ export function apply(ctx, options = {}) {
           }
         }
       } else if (p.framework === 'f9') {
-        if (p.runMode === 'deploy' && !res.f9?.external?.containerHome?.value) {
+        if (p.runMode === 'deploy' && externalEnabled && !res.f9?.external?.containerHome?.value) {
           pushMissing('f9.external.containerHome', 'F9 部署容器目录（Tomcat / TongWeb）', res.f9?.external?.containerHome?.message || '未配置外部容器目录', appLabel)
         }
         if (!p.maven?.toolchain?.javaHome) {

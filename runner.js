@@ -476,6 +476,9 @@ function configuredAgentSafe(jrebelJar) {
 }
 
 export function resolveDeployContainer(external = {}, overrides = {}) {
+  if (external.enabled === false) {
+    throw new Error('外部容器已关闭：请在「环境配置 → F9 外部容器」开启后再使用')
+  }
   const pick = (...values) => {
     for (const value of values) {
       if (typeof value === 'string' && value.trim()) return value.trim()
@@ -633,6 +636,63 @@ export async function syncModuleClassesIntoWarOutput(warOutputDir, relatedModule
     await walk(srcRoot)
   }
   return synced
+}
+
+/**
+ * 清理源码已删除但 target/classes 里还残留的 class（含内部类/匿名类）。
+ * Maven 的增量 compile / install 不会删除失去源码的旧 .class：它们会继续留在模块输出、
+ * 被同步进 war 的 target/classes，并被打进本地仓库 jar，导致 Spring 组件扫描仍把已删除的
+ * @Controller / @RequestMapping 注册成 Bean（典型现象：删掉个性化同名 Action 后仍报 Bean 冲突）。
+ * 只清理在 src/main/java 或 target/generated-sources 下找不到对应 .java 的 class；
+ * 模块没有 src/main/java 时不做任何事，避免误删非标准布局的输出。
+ * @param moduleDir - F9 源码模块目录
+ * @param warOutputDir - 可选的 war target/classes：同步删除同名的镜像 class
+ * @returns 被清理的 class 相对路径列表
+ */
+export async function pruneOrphanModuleClasses(moduleDir, warOutputDir = '') {
+  const classesRoot = win32.join(moduleDir, 'target', 'classes')
+  const mainSourceRoot = win32.join(moduleDir, 'src', 'main', 'java')
+  if (!(await stat(mainSourceRoot).catch(() => null))?.isDirectory?.()) return []
+  const sourceRoots = [mainSourceRoot]
+  const generatedRoot = win32.join(moduleDir, 'target', 'generated-sources')
+  for (const entry of await readdir(generatedRoot, { withFileTypes: true }).catch(() => [])) {
+    if (entry.isDirectory()) sourceRoots.push(win32.join(generatedRoot, entry.name))
+  }
+  const removed = []
+  const walk = async dir => {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      const child = win32.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        await walk(child)
+        continue
+      }
+      if (!entry.name.toLowerCase().endsWith('.class')) continue
+      const baseName = entry.name.slice(0, -'.class'.length)
+      if (/^(?:module|package)-info$/.test(baseName)) continue
+      const rel = win32.relative(classesRoot, child)
+      const relDir = win32.dirname(rel)
+      const candidates = [baseName + '.java']
+      const outer = baseName.split('$')[0]
+      if (outer !== baseName) candidates.push(outer + '.java')
+      let hasSource = false
+      for (const root of sourceRoots) {
+        for (const name of candidates) {
+          if ((await stat(win32.join(root, relDir, name)).catch(() => null))?.isFile?.()) {
+            hasSource = true
+            break
+          }
+        }
+        if (hasSource) break
+      }
+      if (hasSource) continue
+      await rm(child, { force: true })
+      removed.push(rel)
+      if (warOutputDir) await rm(win32.join(warOutputDir, rel), { force: true })
+    }
+  }
+  await walk(classesRoot)
+  return removed
 }
 
 function frontendKey(directory) {
@@ -1122,6 +1182,32 @@ export function createRunner({
     throw new Error(`调试端口 ${startPort} 起连续 ${tries} 个端口均被占用，请在启动选项中更换起始调试端口`)
   }
 
+  /**
+   * 同步/热编译前清理关联源码模块里「源码已删除的残留 class」，同时删除 war 输出目录里的镜像 class。
+   * 返回 [{ module, removed }]；有清理时写运行日志提示（后续的 mvn install 会重新打包模块 jar）。
+   */
+  async function pruneStaleRelatedModuleClasses(run, project) {
+    const warOutputDir = win32.join(project.directory, 'target', 'classes')
+    const related = (project.maven?.relatedModules || []).filter(mod => mod && mod.directory && mod.packaging !== 'pom')
+    const pruned = []
+    for (const mod of related) {
+      try {
+        const removed = await pruneOrphanModuleClasses(mod.directory, warOutputDir)
+        if (removed.length) pruned.push({ module: mod, removed })
+      } catch (error) {
+        append(run, `[F9] 清理残留 class 失败（${mod.artifactId || mod.name || mod.directory}）：${message(error)}`, false)
+      }
+    }
+    if (pruned.length) {
+      const count = pruned.reduce((total, item) => total + item.removed.length, 0)
+      const detail = pruned.map(item => `${item.module.artifactId || item.module.name || win32.basename(item.module.directory)}(${item.removed.length})`).join('、')
+      const text = `检测到源码已删除的残留 class ${count} 个（${detail}），已从模块 target/classes 和 war 输出目录清理；将重新打包模块 jar 后重启生效`
+      append(run, `[F9] ${text}`, false)
+      recordEvent(run, 'warn', `已清理 ${count} 个已删除源码的残留 class（${detail}）`)
+    }
+    return pruned
+  }
+
   function buildF9PrebuildSteps(project, settings, mavenBin) {
     const related = project.maven?.relatedModules || []
     if (!related.length) return []
@@ -1474,6 +1560,9 @@ export function createRunner({
     const explicitAgent = (typeof jrebelJar === 'string' && jrebelJar.trim()) || envSnap?.settings?.f9?.jrebelJar
     const f10Launcher = isF9 ? '' : resolveF10LauncherPath(project, { gradleLauncher }, envSnap)
     const isDeploy = isF9 && project.runMode === 'deploy'
+    const externalSetting = envSnap?.effective?.f9?.external || {}
+    // 全局开关：关闭后即使容器目录已配置也不使用外部容器，部署式工程直接走内嵌 Tomcat 7
+    const externalEnabled = externalSetting.enabled !== false
     const containerOverrides = { containerType, containerHome, startScript, deployDir }
 
     const hotloadDirs = !isF9 && project.hotload?.classfileEnabled ? (project.hotload.classDirs || []) : []
@@ -1495,16 +1584,20 @@ export function createRunner({
               toolchain.jrebelJar = await detectJrebelAgent(toolchain) || toolchain.jrebelJar
             }
             await verifyF9Toolchain(toolchain, { requireJrebel: Boolean(jrebel) })
-            if (isDeploy) {
-              // 配置了外部容器则走部署流程；解析失败或未配置时回退为内嵌 Tomcat 7 直跑
+            if (isDeploy && externalEnabled) {
+              // 启用了外部容器才走部署流程；解析失败或未配置时回退为内嵌 Tomcat 7 直跑
               try {
-                const container = resolveDeployContainer(envSnap?.effective?.f9?.external || {}, containerOverrides)
+                const container = resolveDeployContainer(externalSetting, containerOverrides)
                 await checkFileExists(container.startScript)
                 run.container = container
               } catch {
                 run.container = null
                 run.embeddedFallback = true
               }
+            } else if (isDeploy) {
+              // 开关关闭：保留已配置的容器参数但不使用，走内嵌 Tomcat 7
+              run.container = null
+              run.embeddedFallback = true
             }
           }
         : async () => {
@@ -1554,6 +1647,7 @@ export function createRunner({
         const syncPrebuild = async () => {
           if (run.syncModules && (project.maven?.relatedModules?.length > 0)) {
             recordEvent(run, 'info', `正在同步 ${project.maven.relatedModules.length} 个源码模块…`)
+            await pruneStaleRelatedModuleClasses(run, project)
             const steps = buildF9PrebuildSteps(project, toolchain.mavenSettings, toolchain.mavenBin)
             const preEnv = buildMavenEnv({
               javaHome: toolchain.javaHome,
@@ -1649,8 +1743,9 @@ export function createRunner({
           return { argv, env }
         }
 
-        // 未配置外部容器：内嵌 Tomcat 7 直跑（tomcat7-maven-plugin 全限定目标，与 1.0.0.0 内嵌模式同款）
-        recordEvent(run, 'info', '未配置外部容器，以内嵌 Tomcat 7 直跑（org.apache.tomcat.maven:tomcat7-maven-plugin:2.2:run）')
+        // 未启用/未配置外部容器：内嵌 Tomcat 7 直跑（tomcat7-maven-plugin 全限定目标，与 1.0.0.0 内嵌模式同款）
+        recordEvent(run, 'info', (externalEnabled ? '未配置外部容器' : '外部容器已关闭')
+          + '，以内嵌 Tomcat 7 直跑（org.apache.tomcat.maven:tomcat7-maven-plugin:2.2:run）')
         run.port = project.port || 8080
         run.url = 'http://localhost:' + run.port + (project.contextPath || '/')
         const embeddedPorts = [run.port, ...(run.debug ? [run.debugPort] : [])]
@@ -1711,6 +1806,7 @@ export function createRunner({
         })
         if (run.syncModules && (project.maven?.relatedModules?.length > 0)) {
           recordEvent(run, 'info', `正在同步 ${project.maven.relatedModules.length} 个源码模块…`)
+          await pruneStaleRelatedModuleClasses(run, project)
           const steps = buildF9PrebuildSteps(project, toolchain.mavenSettings, toolchain.mavenBin)
           const preEnv = buildMavenEnv({
             javaHome: toolchain.javaHome,
@@ -1870,6 +1966,7 @@ export function createRunner({
         // 模块里新增/改动的类（如 standard.JingJiaTestTool）需要这一步才能被 exec:java 解析到
         if (project.maven?.relatedModules?.length > 0) {
           recordEvent(run, 'info', `正在同步 ${project.maven.relatedModules.length} 个源码模块（install）…`)
+          await pruneStaleRelatedModuleClasses(run, project)
           const steps = buildF9PrebuildSteps(project, toolchain.mavenSettings, toolchain.mavenBin)
           const preEnv = buildMavenEnv({
             javaHome: toolchain.javaHome,
@@ -2283,6 +2380,9 @@ export function createRunner({
         })
         const related = project.maven?.relatedModules || []
         const agg = project.maven?.parentAggregator
+        // 先清理「源码已删除但 target/classes 还残留」的旧 class（含 war 输出目录里的镜像），
+        // 否则 Maven 增量 compile 不会删它们，Spring 扫描仍会注册已删除的 Bean。
+        const prunedModules = await pruneStaleRelatedModuleClasses(run, project)
         const steps = []
 
         if (isSyncMode) {
@@ -2325,6 +2425,22 @@ export function createRunner({
             settings: toolchain.mavenSettings,
           }),
         })
+
+        if (!isSyncMode && prunedModules.length) {
+          // 清理了残留 class 的模块必须重新 install：否则本地仓库里的模块 jar 还带着已删除的旧 class，
+          // 运行时仍会从 jar 里扫出旧 Bean。isSyncMode 下 buildF9PrebuildSteps 本来就是 install，无需重复。
+          for (const { module: mod } of prunedModules) {
+            steps.push({
+              cwd: mod.directory,
+              label: mod.artifactId || mod.name,
+              argv: buildMavenArguments({
+                mavenBin: toolchain.mavenBin,
+                goals: ['install', '-DskipTests'],
+                settings: toolchain.mavenSettings,
+              }),
+            })
+          }
+        }
 
         for (const step of steps) {
           const exitCode = await runCompileStep(run, step.cwd, step.argv, step.label, env, logPrefix)
@@ -2614,6 +2730,8 @@ export function createRunner({
         jrebelJar: toolchain.jrebelJar,
         jrebel: false,
       })
+      // 打包前同样清掉已删除源码的残留 class，避免 install 出来的模块 jar 里还带着旧 Bean
+      await pruneStaleRelatedModuleClasses(run, project)
       for (const mod of picked) {
         const label = mod.name || mod.artifactId || win32.basename(mod.directory)
         append(run, `${logPrefix} 正在打包模块 ${label}（install -DskipTests）…`)
