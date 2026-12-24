@@ -639,11 +639,51 @@ export async function syncModuleClassesIntoWarOutput(warOutputDir, relatedModule
 }
 
 /**
+ * 提取一个 Java 源文件里声明的所有顶层类型名（含包级私有类）。
+ * Java 允许一个 .java 里写多个顶层类（只有 public 类的名字必须等于文件名），
+ * 例如 JingJiaJFrameTool.java 里同时声明 `class JingJiaJFrameTool` 和 `class JingJiaToolWin`，
+ * 会编译出 JingJiaJFrameTool.class + JingJiaToolWin.class，但不存在 JingJiaToolWin.java。
+ * 判断某个 class 是否还有源码时必须把这类同文件伴生类算进去，不能只按同名 .java 判断。
+ * @param source - .java 源文件文本
+ * @returns 顶层类型名集合
+ */
+export function collectJavaTopLevelTypeNames(source) {
+  const cleaned = String(source || '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/\/\/[^\r\n]*/g, ' ')
+    .replace(/"(?:\\.|[^"\\\r\n])*"/g, '""')
+    .replace(/'(?:\\.|[^'\\\r\n])*'/g, "''")
+  const names = new Set()
+  let depth = 0
+  let header = ''
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i]
+    if (ch === '{') {
+      if (depth === 0) {
+        const re = /\b(?:class|interface|enum)\s+([A-Za-z_$][\w$]*)/g
+        let match
+        while ((match = re.exec(header)) !== null) names.add(match[1])
+        header = ''
+      }
+      depth++
+    } else if (ch === '}') {
+      if (depth > 0) depth--
+      if (depth === 0) header = ''
+    } else if (depth === 0) {
+      header += ch
+    }
+  }
+  return names
+}
+
+/**
  * 清理源码已删除但 target/classes 里还残留的 class（含内部类/匿名类）。
  * Maven 的增量 compile / install 不会删除失去源码的旧 .class：它们会继续留在模块输出、
  * 被同步进 war 的 target/classes，并被打进本地仓库 jar，导致 Spring 组件扫描仍把已删除的
  * @Controller / @RequestMapping 注册成 Bean（典型现象：删掉个性化同名 Action 后仍报 Bean 冲突）。
- * 只清理在 src/main/java 或 target/generated-sources 下找不到对应 .java 的 class；
+ * 注意：同一个 .java 里可以有多个顶层类（包级私有伴生类），它们的 .class 不一定有同名 .java；
+ * 这里按「同一包目录下任一 .java 顶层声明了该类型」判断是否还有源码，绝不能只按同名 .java 判断，
+ * 否则会误删 JingJiaToolWin 这种定义在 JingJiaJFrameTool.java 里的伴生类。
  * 模块没有 src/main/java 时不做任何事，避免误删非标准布局的输出。
  * @param moduleDir - F9 源码模块目录
  * @param warOutputDir - 可选的 war target/classes：同步删除同名的镜像 class
@@ -657,6 +697,23 @@ export async function pruneOrphanModuleClasses(moduleDir, warOutputDir = '') {
   const generatedRoot = win32.join(moduleDir, 'target', 'generated-sources')
   for (const entry of await readdir(generatedRoot, { withFileTypes: true }).catch(() => [])) {
     if (entry.isDirectory()) sourceRoots.push(win32.join(generatedRoot, entry.name))
+  }
+  const declaredByPackage = new Map()
+  const declaredTypesIn = async relDir => {
+    const key = String(relDir).toLowerCase()
+    if (declaredByPackage.has(key)) return declaredByPackage.get(key)
+    const names = new Set()
+    for (const root of sourceRoots) {
+      const sourceDir = win32.join(root, relDir)
+      const entries = await readdir(sourceDir, { withFileTypes: true }).catch(() => [])
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.java')) continue
+        const text = await readFile(win32.join(sourceDir, entry.name), 'utf8').catch(() => '')
+        for (const name of collectJavaTopLevelTypeNames(text)) names.add(name)
+      }
+    }
+    declaredByPackage.set(key, names)
+    return names
   }
   const removed = []
   const walk = async dir => {
@@ -672,20 +729,9 @@ export async function pruneOrphanModuleClasses(moduleDir, warOutputDir = '') {
       if (/^(?:module|package)-info$/.test(baseName)) continue
       const rel = win32.relative(classesRoot, child)
       const relDir = win32.dirname(rel)
-      const candidates = [baseName + '.java']
       const outer = baseName.split('$')[0]
-      if (outer !== baseName) candidates.push(outer + '.java')
-      let hasSource = false
-      for (const root of sourceRoots) {
-        for (const name of candidates) {
-          if ((await stat(win32.join(root, relDir, name)).catch(() => null))?.isFile?.()) {
-            hasSource = true
-            break
-          }
-        }
-        if (hasSource) break
-      }
-      if (hasSource) continue
+      const declared = await declaredTypesIn(relDir)
+      if (declared.has(outer)) continue
       await rm(child, { force: true })
       removed.push(rel)
       if (warOutputDir) await rm(win32.join(warOutputDir, rel), { force: true })

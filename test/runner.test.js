@@ -893,11 +893,14 @@ test('pruneOrphanModuleClasses removes deleted-source classes but keeps sourced,
   const warClassesDir = join(warDir, 'target', 'classes', 'com', 'demo')
   await mkdir(join(modDir, 'src', 'main', 'java', 'com', 'demo'), { recursive: true })
   await writeFile(join(modDir, 'src', 'main', 'java', 'com', 'demo', 'KeepAction.java'), 'public class KeepAction {}')
+  // 同文件伴生顶层类：没有 ToolWin.java，但 ToolWin.class / ToolWin$1.class 是正常产物，绝不能误删
+  await writeFile(join(modDir, 'src', 'main', 'java', 'com', 'demo', 'FrameTool.java'),
+    'package com.demo;\npublic class FrameTool { Object make() { return new ToolWin(); } }\nclass ToolWin implements Runnable { public void run() {} }\n')
   await mkdir(join(modDir, 'target', 'generated-sources', 'annotations', 'com', 'demo'), { recursive: true })
   await writeFile(join(modDir, 'target', 'generated-sources', 'annotations', 'com', 'demo', 'Gen.java'), 'public class Gen {}')
   await mkdir(classesDir, { recursive: true })
   await mkdir(warClassesDir, { recursive: true })
-  for (const name of ['KeepAction.class', 'KeepAction$Inner.class', 'Gen.class', 'Deleted.class', 'Deleted$1.class', 'package-info.class']) {
+  for (const name of ['KeepAction.class', 'KeepAction$Inner.class', 'FrameTool.class', 'ToolWin.class', 'ToolWin$1.class', 'Gen.class', 'Deleted.class', 'Deleted$1.class', 'package-info.class']) {
     await writeFile(join(classesDir, name), name)
   }
   for (const name of ['Deleted.class', 'Deleted$1.class', 'Other.class']) {
@@ -906,7 +909,7 @@ test('pruneOrphanModuleClasses removes deleted-source classes but keeps sourced,
 
   const removed = await pruneOrphanModuleClasses(modDir, join(warDir, 'target', 'classes'))
   assert.deepEqual(removed.map(p => p.replace(/\\/g, '/')).sort(), ['com/demo/Deleted$1.class', 'com/demo/Deleted.class'])
-  for (const name of ['KeepAction.class', 'KeepAction$Inner.class', 'Gen.class', 'package-info.class']) {
+  for (const name of ['KeepAction.class', 'KeepAction$Inner.class', 'FrameTool.class', 'ToolWin.class', 'ToolWin$1.class', 'Gen.class', 'package-info.class']) {
     assert.ok(await stat(join(classesDir, name)).catch(() => null), `${name} 应保留`)
   }
   assert.equal(await stat(join(classesDir, 'Deleted.class')).catch(() => null), null)
